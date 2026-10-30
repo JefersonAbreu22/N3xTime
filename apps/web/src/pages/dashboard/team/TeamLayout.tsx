@@ -6,6 +6,7 @@ import { useAuthStore } from '../../../stores/authStore';
 export default function TeamLayout() {
   const auth = useAuthStore();
   const location = useLocation();
+  const isSchedules = location.pathname.startsWith('/dashboard/team/schedules');
 
   const tabs = useMemo(() => {
     const permissions = auth.user?.leadership_permissions ?? [];
@@ -28,8 +29,8 @@ export default function TeamLayout() {
 
   return (
     <div className="space-y-6">
-      <section className="surface-panel overflow-hidden">
-        <div className="border-b border-[#e7e4e4] p-7">
+      <section className={`surface-panel overflow-hidden ${isSchedules ? '!rounded-lg !border-[#e2e6e9] !bg-white !shadow-none' : ''}`}>
+        {!isSchedules && <div className="border-b border-[#e7e4e4] p-7">
           <div className="text-xs font-semibold uppercase tracking-[0.18em] text-[#026666]">
             Estrutura organizacional
           </div>
@@ -40,15 +41,15 @@ export default function TeamLayout() {
             Crie setores, vincule líderes, distribua colaboradores e mantenha a base pronta
             para operação de ponto, auditoria e biometria facial.
           </p>
-        </div>
-        <div className="flex overflow-x-auto border-b border-[#ece8e8] bg-[#f8f6f6] px-4 scrollbar-hide">
+        </div>}
+        <div className={`flex overflow-x-auto scrollbar-hide ${isSchedules ? 'px-1' : 'border-b border-[#ece8e8] bg-[#f8f6f6] px-4'}`}>
           {tabs.map((tab) => {
             const isActive = location.pathname.startsWith(tab.path);
             return (
               <NavLink
                 key={tab.path}
                 to={tab.path}
-                className={`flex shrink-0 items-center gap-2 border-b-2 px-4 py-4 text-sm font-semibold transition-colors ${
+                className={`flex shrink-0 items-center gap-2 border-b-2 px-4 py-4 transition-colors ${isSchedules ? 'text-[13px] font-medium' : 'text-sm font-semibold'} ${
                   isActive
                     ? 'border-[#026666] text-[#026666]'
                     : 'border-transparent text-[#6e6a6a] hover:text-[#191717]'

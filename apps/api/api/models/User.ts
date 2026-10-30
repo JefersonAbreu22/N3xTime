@@ -42,6 +42,8 @@ export class User extends Model {
   declare suspension_end_at: Date | null;
   declare hire_date: string | null;
   declare remote_clock_in_enabled: boolean;
+  declare remote_work_detail_mode: 'inherit' | 'required' | 'exempt';
+  declare remote_work_detail_changed_at: Date | null;
   declare remote_clock_in_justification: string | null;
   declare must_change_password: boolean;
   declare requires_time_tracking: boolean;
@@ -157,6 +159,12 @@ User.init(
       type: DataTypes.TEXT,
       allowNull: true,
     },
+    remote_work_detail_mode: {
+      type: DataTypes.ENUM('inherit', 'required', 'exempt'),
+      allowNull: false,
+      defaultValue: 'inherit',
+    },
+    remote_work_detail_changed_at: { type: DataTypes.DATE, allowNull: true },
     must_change_password: {
       type: DataTypes.BOOLEAN,
       allowNull: false,

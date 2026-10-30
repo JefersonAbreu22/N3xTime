@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { requestsApi } from '../../services/requestsApi';
@@ -13,6 +14,8 @@ export default function RequestAdjustmentModal({
   onSuccess: () => void;
   myRecords: Array<{ id: number; record_time: string; record_type: string }>;
 }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialogRef.current?.showModal(); }, []);
   const [form, setForm] = useState({
     request_type: 'time_adjustment' as 'time_adjustment' | 'medical_certificate' | 'declaration' | 'vacation' | 'day_off',
     target_date: todayKey(),
@@ -69,20 +72,19 @@ export default function RequestAdjustmentModal({
   const dayRecords = myRecords.filter((record) => record.record_time.startsWith(form.target_date));
 
   return (
-    <div className="modal-shell z-[60]">
-      <div className="modal-card max-h-[92vh] max-w-2xl overflow-y-auto">
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#ece8e8] bg-[#fcfbfb]/95 px-6 py-5 backdrop-blur-sm">
+    <dialog ref={dialogRef} aria-labelledby="request-form-title" onClose={onClose} onCancel={event => { if (createRequest.isPending) event.preventDefault(); }} className="request-dialog m-auto w-[calc(100%_-_2rem)] max-w-2xl rounded-xl border border-[#dfe3e6] bg-white p-0 shadow-xl backdrop:bg-black/50">
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#e2e5e7] px-5 py-4">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-[0.18em] text-[#026666]">Solicitações</div>
-            <h3 className="mt-2 text-2xl font-semibold tracking-[-0.04em] text-[#191717]">Nova solicitação do colaborador</h3>
+            <h2 id="request-form-title" className="text-lg font-semibold text-[#20262d]">Nova solicitação</h2>
           </div>
-          <button onClick={onClose} className="btn-ghost">✕</button>
+          <button onClick={onClose} disabled={createRequest.isPending} aria-label="Fechar solicitação" className="btn-ghost"><X size={18} /></button>
         </div>
 
-        <div className="space-y-6 p-6">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5">
           <div className="space-y-1.5">
-            <label className="field-label">Tipo de solicitação</label>
-            <select className="field-input" value={form.request_type} onChange={(e) => setForm((s) => ({ ...s, request_type: e.target.value as typeof form.request_type }))}>
+            <label htmlFor="request-type" className="field-label">Tipo de solicitação</label>
+            <select id="request-type" className="field-input" value={form.request_type} onChange={(e) => setForm((s) => ({ ...s, request_type: e.target.value as typeof form.request_type }))}>
               <option value="time_adjustment">Ajuste de ponto</option>
               <option value="medical_certificate">Atestado médico</option>
               <option value="declaration">Declaração</option>
@@ -189,13 +191,13 @@ export default function RequestAdjustmentModal({
           </div>
         </div>
 
-        <div className="sticky bottom-0 flex justify-end gap-3 border-t border-[#ece8e8] bg-[#fcfbfb]/95 px-6 py-4 backdrop-blur-sm">
-          <button onClick={onClose} className="btn-secondary">Cancelar</button>
+        <div className="flex shrink-0 justify-end gap-3 border-t border-[#e2e5e7] bg-[#fafbfc] px-5 py-3">
+          <button onClick={onClose} disabled={createRequest.isPending} className="btn-secondary">Cancelar</button>
           <button onClick={() => createRequest.mutate()} disabled={createRequest.isPending || !form.target_date || form.reason.trim().length < 5 || (form.request_type === 'time_adjustment' && (!form.requested_time || isFutureAdjustment)) || (form.request_type === 'declaration' && (!form.absence_start_time || !form.absence_end_time || form.absence_end_time <= form.absence_start_time || (!form.attachment_file && !form.attachment_url.trim())))} className="btn-primary">
             {createRequest.isPending ? 'Enviando...' : 'Enviar Solicitação'}
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

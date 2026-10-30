@@ -34,7 +34,7 @@ export default function DashboardSidebar({
 
   return (
     <aside
-      className={`hidden h-screen shrink-0 flex-col overflow-y-auto border-r border-[#252222] bg-[#191717] text-white lg:flex transition-all duration-300 ${
+      className={`hidden h-full min-h-0 shrink-0 flex-col overflow-y-auto border-r border-[#252222] bg-[#191717] text-white lg:flex transition-all duration-300 ${
         isCollapsed ? 'w-[88px]' : 'w-[286px]'
       }`}
     >

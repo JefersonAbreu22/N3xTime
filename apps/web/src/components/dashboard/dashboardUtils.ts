@@ -45,6 +45,7 @@ export const biometricReasonLabel = (reason: string | null | undefined) => {
 };
 
 export const requestTypeLabel = (type: string) => {
+  if (type === 'bank_hours_compensation') return 'Folga compensatória';
   if (type === 'time_adjustment') return 'Ajuste de Ponto';
   if (type === 'medical_certificate') return 'Atestado';
   if (type === 'declaration') return 'Declaração';

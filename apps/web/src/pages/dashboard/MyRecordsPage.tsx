@@ -18,6 +18,8 @@ import {
 import { ProtectedRecordPhoto } from '../../components/dashboard/ProtectedFile';
 import RequestAdjustmentModal from '../../components/dashboard/RequestAdjustmentModal';
 import RemoteClockInModal from '../../components/dashboard/RemoteClockInModal';
+import BankHoursCompensations from '../../components/dashboard/bank-hours/BankHoursCompensations';
+import { bankHoursLeaveObservation, bankHoursToday } from '../../utils/bankHoursLeave';
 
 export default function MyRecordsPage() {
   const auth = useAuthStore();
@@ -52,7 +54,8 @@ export default function MyRecordsPage() {
   const summary = hrSummary.data?.data?.bankHours;
   const cumulativeBank = cumulativeBankHours.data?.data.bankHours;
   const latestRecord = my.data?.[0];
-  const latestDailyBalance = summary?.latestDailyBalance;
+  const currentDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+  const latestDailyBalance = summary?.dailyBalances.find(day => day.date === currentDate);
 
   // Organiza os saldos diários do mais recente para o mais antigo
   const dailyBalances = summary?.dailyBalances ? [...summary.dailyBalances].reverse() : [];
@@ -88,6 +91,8 @@ export default function MyRecordsPage() {
     day.timeline?.find((record) => record.recordType === recordType)?.timeLabel ?? '—';
 
   const timesheetStatusLabel = (day: (typeof timesheetDays)[number]) => {
+    if ((day.scheduledCompensationMinutes ?? 0) > 0) return day.date && day.date > bankHoursToday() ? 'Folga compensatória agendada' : 'Folga compensatória';
+    if ((day.payrollSettledMinutes ?? 0) > 0) return day.balanceMinutes < 0 ? 'Falta parcialmente descontada' : 'Falta descontada em folha';
     const occurrence = day.date ? occurrencesByDate.get(day.date) : undefined;
     if (occurrence) return requestTypeLabel(occurrence.requestType);
     if (day.holidayType === 'paid') return 'Feriado remunerado';
@@ -99,6 +104,8 @@ export default function MyRecordsPage() {
   };
 
   const timesheetObservation = (day: (typeof timesheetDays)[number]) => {
+    if (day.compensations?.length) return bankHoursLeaveObservation(day);
+    if ((day.payrollSettledMinutes ?? 0) > 0) return `Falta sem justificativa. ${formatMinutes(day.payrollSettledMinutes ?? 0)} descontadas em folha. Pendente: ${formatMinutes(Math.max(-day.balanceMinutes, 0))}.`;
     const occurrence = day.date ? occurrencesByDate.get(day.date) : undefined;
     if (occurrence) {
       const status = requestStatusLabel(occurrence.status);
@@ -113,6 +120,8 @@ export default function MyRecordsPage() {
   };
 
   const dailyBalanceObservation = (day: (typeof dailyBalances)[number]) => {
+    if (day.compensations?.length) return bankHoursLeaveObservation(day);
+    if ((day.payrollSettledMinutes ?? 0) > 0) return `Falta sem justificativa. ${formatMinutes(day.payrollSettledMinutes ?? 0)} descontadas em folha. Pendente: ${formatMinutes(Math.max(-day.balanceMinutes, 0))}.`;
     const occurrence = summaryOccurrencesByDate.get(day.date);
     if (occurrence) {
       const type = requestTypeLabel(occurrence.requestType);
@@ -129,38 +138,14 @@ export default function MyRecordsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <section className="page-hero">
-        <div className="page-hero-grid">
-          <div className="border-b border-[#e7e4e4] p-5 md:p-6 xl:border-b-0 xl:border-r">
-            <div className="page-eyebrow">Meu ponto</div>
-            <h2 className="page-title">Histórico, marcações e evidências</h2>
-            <p className="page-description">
-              Consulte sua jornada consolidada, acompanhe o último registro realizado e acesse as evidências do ponto remoto.
-            </p>
-          </div>
-          <div className="p-5 md:p-6">
-            <div className="text-xs font-semibold uppercase tracking-[0.18em] text-[#6e6a6a]">Ações rápidas</div>
-            <div className="mt-4 flex flex-wrap gap-3">
-              {auth.user?.remote_clock_in_enabled && (
-                <button 
-                  onClick={() => setIsRemoteModalOpen(true)} 
-                  className="btn-primary flex items-center gap-2 bg-[#026666] hover:bg-[#014d4d]"
-                >
-                  Registrar Ponto
-                </button>
-              )}
-              <button onClick={() => setIsRequestModalOpen(true)} className="btn-secondary">
-                Solicitar Ajuste
-              </button>
-              <Link to="/dashboard/requests" className="btn-ghost">
-                Ir para Solicitações
-              </Link>
-            </div>
-            <div className="mt-6 text-sm leading-6 text-[#6e6a6a]">
-              Último evento: {latestRecord ? `${recordTypeLabel(latestRecord.record_type)} em ${new Date(latestRecord.record_time).toLocaleString()}` : 'nenhuma marcação recente.'}
-            </div>
-          </div>
+    <div className="employee-page space-y-5">
+      <section className="employee-page-heading">
+        <div><h2>Espelho de ponto</h2><p>Consulte suas marcações, saldos e comprovantes.</p></div>
+        <div className="flex flex-wrap gap-2">
+          {auth.user?.remote_clock_in_enabled && <button onClick={() => setIsRemoteModalOpen(true)} className="btn-primary"><Clock3 size={16} />Registrar ponto</button>}
+          <button onClick={() => setIsRequestModalOpen(true)} className="btn-secondary">Solicitar ajuste</button>
+          <Link to="/dashboard/requests" className="btn-ghost">Solicitações</Link>
+          {auth.user?.remote_clock_in_enabled && <Link to="/dashboard/remote-work?view=mine" className="btn-ghost">Jornada remota</Link>}
         </div>
       </section>
 
@@ -171,7 +156,7 @@ export default function MyRecordsPage() {
             <Clock3 className="h-5 w-5 text-[#026666]" />
           </div>
           <div className="metric-value">{formatMinutes(latestDailyBalance?.workedMinutes ?? 0)}</div>
-          <div className="mt-2 text-sm text-[#6e6a6a]">Trabalhadas na data mais recente consolidada.</div>
+          <div className="mt-2 text-sm text-[#6e6a6a]">Trabalhadas no dia atual.</div>
         </div>
         <div className="metric-card">
           <div className="flex items-center justify-between">
@@ -187,7 +172,9 @@ export default function MyRecordsPage() {
             <TimerReset className="h-5 w-5 text-[#026666]" />
           </div>
           <div className="metric-value">{formatMinutes(cumulativeBank?.balanceMinutesTotal ?? 0)}</div>
-          <div className="mt-2 text-sm text-[#6e6a6a]">Acumulado desde o início do banco de horas.</div>
+          {(cumulativeBank?.compensatedMinutesTotal ?? 0) > 0 && <div className="mt-2 text-xs text-[#026666]">Utilizadas em folgas: {formatMinutes(cumulativeBank?.compensatedMinutesTotal)}</div>}
+          {(cumulativeBank?.reservedCompensationMinutes ?? 0) > 0 && <div className="mt-2 text-xs text-[#48657f]">Reservadas para próximas folgas: {formatMinutes(cumulativeBank?.reservedCompensationMinutes)}</div>}
+          <div className="mt-2 text-sm text-[#6e6a6a]">Saldo pendente desde o início do banco de horas. Descontadas em folha: {formatMinutes(cumulativeBank?.payrollSettledMinutesTotal ?? 0)}.</div>
         </div>
         <div className="metric-card">
           <div className="flex items-center justify-between">
@@ -291,7 +278,7 @@ export default function MyRecordsPage() {
                       )}
                     </td>
                     <td>
-                      {day.isAbsence ? (
+                      {day.isAbsence && !(day.payrollSettledMinutes ?? 0) ? (
                         <span className="text-[#b43737] font-medium">Falta integral</span>
                       ) : day.balanceMinutes < 0 ? (
                         <span className="text-[#b43737] font-medium">{formatMinutes(Math.abs(day.balanceMinutes))}</span>
@@ -314,7 +301,7 @@ export default function MyRecordsPage() {
                       ) : day.isJustifiedAbsence ? (
                         <span className="status-chip bg-[#f4f8f8] text-[#026666] border-[#dceaea]">Justificado</span>
                       ) : day.isAbsence ? (
-                        <span className="status-chip bg-[#fdf3f3] text-[#b43737] border-[#f8e1e1]">Ausente</span>
+                        <span className="status-chip bg-[#fdf3f3] text-[#b43737] border-[#f8e1e1]">{(day.payrollSettledMinutes ?? 0) > 0 ? day.balanceMinutes < 0 ? 'Falta parcialmente descontada' : 'Falta descontada em folha' : 'Ausente'}</span>
                       ) : day.hasCompleteJourney ? (
                         <span className="status-chip bg-[#f4f8f8] text-[#026666] border-[#dceaea]">Completo</span>
                       ) : day.workedMinutes > 0 ? (
@@ -444,11 +431,10 @@ export default function MyRecordsPage() {
       <div className="surface-panel p-6">
         <div className="flex flex-col gap-3 border-b border-[#ece8e8] pb-5 md:flex-row md:items-end md:justify-between">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-[0.18em] text-[#026666]">Histórico operacional</div>
-            <h3 className="mt-2 text-2xl font-semibold tracking-[-0.04em] text-[#191717]">Lista de Marcações Brutas</h3>
+            <h3 className="text-lg font-semibold text-[#191717]">Histórico de marcações</h3>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <div className="text-sm text-[#6e6a6a]">Consulte as batidas individuais, métodos, geolocalização e foto do histórico.</div>
+            <div className="text-sm text-[#6e6a6a]">Horário, método e comprovantes de cada registro.</div>
           </div>
         </div>
 
@@ -460,15 +446,17 @@ export default function MyRecordsPage() {
         ) : (my.data?.length ?? 0) === 0 ? (
           <div className="py-16 text-center text-[#6e6a6a]">Nenhum registro encontrado.</div>
         ) : (
+          <div>
+          <p className="mb-3 text-xs text-[#626e7a] md:hidden">Deslize a tabela para ver todas as colunas.</p>
           <div className="overflow-x-auto">
-            <table className="data-table">
+            <table className="data-table min-w-[760px]">
               <thead>
                 <tr>
                   <th>Data/Hora</th>
                   <th>Tipo</th>
-                  <th>Metodo</th>
+                  <th>Método</th>
                   <th>Status</th>
-                  <th>Geo</th>
+                  <th>Comprovantes</th>
                   <th>Dispositivo</th>
                 </tr>
               </thead>
@@ -482,7 +470,7 @@ export default function MyRecordsPage() {
                       </span>
                     </td>
                     <td>{methodLabel(record.method)}</td>
-                    <td>{record.status}</td>
+                    <td>{{ valid: 'Válida', pending_approval: 'Aguardando aprovação', rejected: 'Rejeitada', adjusted: 'Ajustada' }[record.status]}</td>
                     <td>
                       <div className="flex flex-col gap-1">
                         {record.map_url ? (
@@ -503,9 +491,12 @@ export default function MyRecordsPage() {
               </tbody>
             </table>
           </div>
+          </div>
         )}
         </div>
       </div>
+
+      {auth.user && <BankHoursCompensations userId={auth.user.id} userName={auth.user.name} startDate={pointView === 'timesheet' ? timesheetStartDate : monthStartKey()} endDate={pointView === 'timesheet' ? timesheetEndDate : todayKey()} readOnly />}
 
       {isRequestModalOpen && (
         <RequestAdjustmentModal

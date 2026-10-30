@@ -55,6 +55,7 @@ export type TeamUser = {
     flexible_lunch: boolean;
     work_days: number[];
     daily_workload_minutes: number;
+    custom_workload?: Record<number, number> | null;
   } | null;
   status: 'active' | 'suspended' | 'inactive';
   suspended_at?: string | null;
@@ -64,6 +65,7 @@ export type TeamUser = {
   suspension_start_date?: string | null;
   suspension_end_at?: string | null;
   remote_clock_in_enabled?: boolean;
+  remote_work_detail_mode?: 'inherit' | 'required' | 'exempt';
   remote_clock_in_justification?: string | null;
   hire_date?: string | null;
   requires_time_tracking?: boolean;
@@ -97,6 +99,7 @@ export type CreateEmployeePayload = {
   pin_code?: string | null;
   status?: 'active' | 'inactive';
   remote_clock_in_enabled?: boolean;
+  remote_work_detail_mode?: 'inherit' | 'required' | 'exempt';
   remote_clock_in_justification?: string | null;
   hire_date?: string | null;
   requires_time_tracking?: boolean;

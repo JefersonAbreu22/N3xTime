@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import { X } from 'lucide-react';
 import { requestsApi } from '../../services/requestsApi';
 import { TeamUser } from '../../services/usersApi';
+import BankHoursCompensationDialog from './bank-hours/BankHoursCompensationDialog';
 
 type AssignAbsenceModalProps = {
   user: TeamUser;
@@ -14,6 +15,7 @@ type AbsenceRequestType = 'vacation' | 'day_off' | 'medical_certificate' | 'decl
 
 export default function AssignAbsenceModal({ user, onClose }: AssignAbsenceModalProps) {
   const queryClient = useQueryClient();
+  const [usingBankHours, setUsingBankHours] = useState(false);
   const [dateMode, setDateMode] = useState<'single' | 'period'>('single');
   const [targetDate, setTargetDate] = useState('');
   const [startDate, setStartDate] = useState('');
@@ -74,6 +76,8 @@ export default function AssignAbsenceModal({ user, onClose }: AssignAbsenceModal
     mutation.mutate();
   };
 
+  if (usingBankHours) return <BankHoursCompensationDialog userId={user.id} userName={user.name} onClose={onClose} />;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
       <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
@@ -87,6 +91,8 @@ export default function AssignAbsenceModal({ user, onClose }: AssignAbsenceModal
         <div className="mb-6 rounded-xl border border-[#dceaea] bg-[#edf8f8] p-4 text-sm text-[#245454]">
           Colaborador: <strong>{user.name}</strong>
         </div>
+
+        <button type="button" onClick={() => setUsingBankHours(true)} className="mb-5 flex w-full items-start justify-between gap-3 rounded-lg border border-[#bdd8d3] bg-[#f4f9f7] p-4 text-left transition-colors hover:bg-[#eaf4f0]"><span><strong className="block text-sm font-semibold text-[#026666]">Folga compensatória · Banco de horas</strong><span className="mt-1 block text-xs leading-5 text-[#626e7a]">Use o saldo acumulado para um dia, meio expediente ou algumas horas.</span></span><span aria-hidden="true" className="text-[#026666]">→</span></button>
 
         <form onSubmit={handleSubmit} className="space-y-5">
           <div>

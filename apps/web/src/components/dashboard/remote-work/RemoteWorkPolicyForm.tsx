@@ -1,0 +1,29 @@
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { BellRing, Save, Users } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { remoteWorkApi, type RemoteWorkPolicy } from '../../../services/remoteWorkApi';
+import { remoteWorkError } from './remoteWorkUtils';
+
+export default function RemoteWorkPolicyForm({ policy }: { policy: RemoteWorkPolicy }) {
+  const client = useQueryClient();
+  const [form, setForm] = useState(policy);
+  const mutation = useMutation({ mutationFn: () => remoteWorkApi.savePolicy(form), onSuccess: response => { toast.success(response.message || 'Regras salvas.'); void client.invalidateQueries({ queryKey: ['remote-work'] }); }, onError: error => toast.error(remoteWorkError(error)) });
+  const number = (name: 'interval_minutes' | 'response_minutes' | 'retention_days' | 'reminder_minutes', value: string) => setForm(state => ({ ...state, [name]: Number(value) }));
+  return <form className="rw-policy surface-panel rounded-lg p-5 md:p-6" onSubmit={event => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); }}>
+    <fieldset disabled={mutation.isPending} className="min-w-0 space-y-5">
+    <div className="rw-policy-title"><h2>Regras da jornada remota</h2><p>Defina quem precisa detalhar o trabalho e a frequência das confirmações.</p></div>
+    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#e2e6e9] bg-[#fafbfc] p-4"><input type="checkbox" checked={form.enabled} onChange={event => setForm(state => ({ ...state, enabled: event.target.checked }))} className="mt-1 h-4 w-4 accent-[#117c72]" /><span><strong className="block text-sm font-semibold text-[#27313c]">Ativar acompanhamento da jornada remota</strong><span className="mt-1 block text-xs leading-6 text-[#626e7a]">A liberação do ponto remoto é definida no cadastro. O detalhamento segue o padrão abaixo e as exceções de cada colaborador.</span></span></label>
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className="rounded-xl border border-[#e2e6e9] p-4"><h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#27313c]"><Users size={17} />Exigência de detalhamento</h3><label className="text-xs font-semibold text-[#626e7a]">Padrão da empresa<select className="input-field mt-2 w-full" value={form.default_details_required ? 'required' : 'exempt'} onChange={event => setForm(state => ({ ...state, default_details_required: event.target.value === 'required' }))}><option value="required">Exigir dos colaboradores com ponto remoto</option><option value="exempt">Exigir apenas de quem for definido no cadastro</option></select></label><p className="mt-3 text-xs leading-6 text-[#626e7a]">No cadastro do colaborador, escolha <strong>seguir a regra da empresa</strong>, <strong>exigir detalhamento</strong> ou <strong>dispensar detalhamento</strong>. Quem está dispensado bate o ponto normalmente, sem declarações ou lembretes nas novas jornadas.</p></div>
+      <div className="rounded-xl border border-[#e2e6e9] p-4"><h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#27313c]"><BellRing size={17} />Lembretes no navegador</h3><label className="flex items-start gap-3 text-xs font-semibold text-[#626e7a]"><input type="checkbox" checked={form.desktop_notifications_enabled} onChange={event => setForm(state => ({ ...state, desktop_notifications_enabled: event.target.checked }))} className="mt-0.5 h-4 w-4 accent-[#117c72]" />Permitir lembretes na área de trabalho</label><p className="mt-2 text-xs leading-6 text-[#626e7a]">Cada colaborador autoriza no próprio navegador. Funcionam com o N3xTime aberto, inclusive minimizado. Até 3 avisos por pendência, sem alertas no almoço.</p><label className="mt-3 block text-xs font-semibold text-[#626e7a]">Repetir lembrete após (min)<input className="input-field mt-2 w-full" type="number" min={5} max={60} required value={form.reminder_minutes} onChange={event => number('reminder_minutes', event.target.value)} /></label></div>
+    </div>
+    <section className="rw-policy-timing"><h3>Confirmações e retenção</h3><p>Sem limite de confirmações por jornada. O intervalo se repete até a saída e pausa durante o almoço.</p><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{([
+      ['interval_minutes', 'Intervalo entre confirmações (min)', 60, 240], ['response_minutes', 'Prazo para responder (min)', 10, 60], ['retention_days', 'Retenção das evidências (dias)', 30, 730],
+    ] as const).map(([key, label, min, max]) => <label key={key} className="text-xs font-medium text-[#515d69]">{label}<input className="input-field mt-2 w-full" type="number" step={1} value={form[key]} min={min} max={max} required onChange={event => number(key, event.target.value)} /></label>)}</div></section>
+    <div className="rounded-xl bg-[#f7f8fa] p-4 text-xs leading-6 text-[#626e7a]">O almoço pausa a contagem e confirmações posteriores à saída são dispensadas. Explique a política à equipe antes de ativar. Falta de resposta não comprova inatividade e não gera desconto automático. A permissão de notificações e o modo Não Perturbe do Windows são controlados pelo colaborador.</div>
+    {form.response_minutes >= form.interval_minutes && <p role="alert" className="text-xs text-[#a2783f]">A janela de resposta deve ser menor que o intervalo entre confirmações.</p>}
+    <div className="rw-policy-footer"><p>Novas jornadas seguem as confirmações até a saída. Jornadas já abertas preservam suas regras. Preferências de lembretes seguem a configuração atual.</p><button className="btn-primary" type="submit" disabled={mutation.isPending || form.response_minutes >= form.interval_minutes}><Save size={15} />{mutation.isPending ? 'Salvando…' : 'Salvar regras da empresa'}</button></div>
+    </fieldset>
+  </form>;
+}

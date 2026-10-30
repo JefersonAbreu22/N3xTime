@@ -5,6 +5,8 @@ import { ReportSectionHeader, downloadHtmlAsExcel, exportTableToPdf } from './re
 import { formatMinutes, recordTypeLabel, requestStatusLabel, requestTypeLabel, todayKey } from '../../../components/dashboard/dashboardUtils';
 import { reportsApi } from '../../../services/reportsApi';
 import { ProtectedRecordPhoto } from '../../../components/dashboard/ProtectedFile';
+import BankHoursCompensations from '../../../components/dashboard/bank-hours/BankHoursCompensations';
+import { bankHoursLeaveObservation, type BankHoursLeaveDay } from '../../../utils/bankHoursLeave';
 
 interface TimelineItem {
   id: number;
@@ -16,7 +18,8 @@ interface TimelineItem {
   photoUrl?: string;
 }
 
-interface DayView {
+interface DayView extends BankHoursLeaveDay {
+  payrollSettledMinutes?: number;
   date?: string;
   holidayType?: 'paid' | 'unpaid' | null;
   timeline?: TimelineItem[];
@@ -84,6 +87,8 @@ export default function TimesheetTab() {
     : undefined;
 
   const getDayStatus = (dayView: DayView, userId?: number) => {
+    if ((dayView.scheduledCompensationMinutes ?? 0) > 0) return dayView.date && dayView.date > todayKey() ? 'Folga compensatória agendada' : 'Folga compensatória';
+    if ((dayView.payrollSettledMinutes ?? 0) > 0) return (dayView.balanceMinutes ?? 0) < 0 ? 'Falta parcialmente descontada' : 'Falta descontada em folha';
     const occurrence = getOccurrence(dayView, userId);
     if (occurrence) return requestTypeLabel(occurrence.requestType);
     if (dayView.holidayType === 'paid') return 'Feriado remunerado';
@@ -95,6 +100,8 @@ export default function TimesheetTab() {
   };
 
   const getDayObservation = (dayView: DayView, userId?: number) => {
+    if (dayView.compensations?.length) return bankHoursLeaveObservation(dayView);
+    if ((dayView.payrollSettledMinutes ?? 0) > 0) return `Falta sem justificativa. ${formatMinutes(dayView.payrollSettledMinutes ?? 0)} descontadas em folha. Pendente: ${formatMinutes(Math.max(-(dayView.balanceMinutes ?? 0), 0))}.`;
     const occurrence = getOccurrence(dayView, userId);
     if (occurrence) {
       const status = requestStatusLabel(occurrence.status);
@@ -206,6 +213,7 @@ export default function TimesheetTab() {
 
   return (
     <div className="space-y-6">
+      {selectedAttendanceUser && <BankHoursCompensations key={selectedAttendanceUser.userId} userId={selectedAttendanceUser.userId} userName={selectedAttendanceUser.name} startDate={filters.startDate} endDate={filters.endDate} />}
       <section id="daily-sheet" className="surface-panel p-5">
         <ReportSectionHeader
           eyebrow="Espelho diario consolidado"

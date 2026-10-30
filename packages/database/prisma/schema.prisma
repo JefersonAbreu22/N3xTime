@@ -141,6 +141,11 @@ enum WorkType {
 }
 
 model Company {
+  remote_work_attachments RemoteWorkAttachment[]
+  remote_work_policy RemoteWorkPolicy?
+  remote_work_sessions RemoteWorkSession[]
+  remote_work_check_ins RemoteWorkCheckIn[]
+  remote_work_events RemoteWorkEvent[]
   id                           Int                          @id @default(autoincrement())
   legal_name                   String                       @db.VarChar(255)
   trade_name                   String?                      @db.VarChar(255)
@@ -165,6 +170,8 @@ model Company {
   holidays                     Holiday[]
   kiosk_control                KioskControl?
   monthly_closings             MonthlyClosing[]
+  payroll_absence_settlements   PayrollAbsenceSettlement[]
+  bank_hours_compensations     BankHoursCompensation[]
   platform_audit_logs          PlatformAuditLog[]
   company_memberships          CompanyMembership[]
   tenant_transfer_logs         TenantTransferLog[]
@@ -236,6 +243,8 @@ model WorkSchedule {
 }
 
 model User {
+  remote_work_sessions RemoteWorkSession[]
+  remote_work_events RemoteWorkEvent[]
   id                            Int                          @id @default(autoincrement())
   name                          String                       @db.VarChar(255)
   cpf                           String                       @db.VarChar(14)
@@ -258,6 +267,8 @@ model User {
   suspension_end_at             DateTime?                     @db.DateTime(0)
   hire_date                     DateTime?                    @db.Date
   remote_clock_in_enabled       Boolean                      @default(false)
+  remote_work_detail_mode       RemoteWorkDetailMode         @default(inherit)
+  remote_work_detail_changed_at DateTime?                    @db.DateTime(0)
   remote_clock_in_justification String?                      @db.Text
   must_change_password          Boolean                      @default(false)
   requires_time_tracking        Boolean                      @default(true)
@@ -283,6 +294,12 @@ model User {
   time_records                  TimeRecord[]                 @relation("TimeRecordUser")
   reviewed_time_records         TimeRecord[]                 @relation("TimeRecordReviewer")
   company_membership            CompanyMembership?
+  payroll_absence_settlements    PayrollAbsenceSettlement[] @relation("PayrollAbsenceUser")
+  bank_hours_compensations      BankHoursCompensation[] @relation("BankHoursLeaveUser")
+  created_bank_hours_leaves     BankHoursCompensation[] @relation("BankHoursLeaveCreator")
+  reversed_bank_hours_leaves    BankHoursCompensation[] @relation("BankHoursLeaveReverser")
+  created_payroll_settlements    PayrollAbsenceSettlement[] @relation("PayrollAbsenceCreator")
+  reversed_payroll_settlements   PayrollAbsenceSettlement[] @relation("PayrollAbsenceReverser")
 
   @@unique([company_id, cpf], map: "users_company_id_cpf")
   @@unique([company_id, registration_number], map: "users_company_id_registration_number")
@@ -291,6 +308,66 @@ model User {
   @@index([company_id, status], map: "users_company_id_status")
   @@index([company_id, suspension_end_at], map: "users_company_id_suspension_end_at")
   @@map("users")
+}
+
+enum BankHoursCompensationMode {
+  full_day
+  half_day
+  hours
+}
+
+model BankHoursCompensation {
+  id               Int @id @default(autoincrement())
+  company_id       Int
+  user_id          Int
+  leave_date       DateTime @db.Date
+  mode             BankHoursCompensationMode
+  minutes          Int
+  start_time       String? @db.VarChar(5)
+  end_time         String? @db.VarChar(5)
+  reason           String @db.VarChar(1000)
+  available_before Int
+  available_after  Int
+  request_key      String @db.VarChar(36)
+  created_by       Int
+  created_at       DateTime @db.DateTime(0)
+  reversed_by      Int?
+  reversed_at      DateTime? @db.DateTime(0)
+  reversal_reason  String? @db.VarChar(1000)
+  company          Company @relation(fields: [company_id], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "bank_hours_compensations_company_fk")
+  user             User @relation("BankHoursLeaveUser", fields: [user_id], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "bank_hours_compensations_user_fk")
+  creator          User @relation("BankHoursLeaveCreator", fields: [created_by], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "bank_hours_compensations_creator_fk")
+  reverser         User? @relation("BankHoursLeaveReverser", fields: [reversed_by], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "bank_hours_compensations_reverser_fk")
+
+  @@unique([company_id, request_key], map: "bank_hours_compensations_company_id_request_key")
+  @@index([company_id], map: "bank_hours_compensations_company_id")
+  @@index([user_id, leave_date], map: "bank_hours_compensations_user_date")
+  @@map("bank_hours_compensations")
+}
+
+model PayrollAbsenceSettlement {
+  id              Int      @id @default(autoincrement())
+  company_id      Int
+  user_id         Int
+  absence_date    DateTime @db.Date
+  minutes         Int
+  payroll_month   String   @db.VarChar(7)
+  reason          String   @db.VarChar(1000)
+  request_key     String   @db.VarChar(36)
+  created_by      Int
+  created_at      DateTime @db.DateTime(0)
+  reversed_by     Int?
+  reversed_at     DateTime? @db.DateTime(0)
+  reversal_reason String? @db.VarChar(1000)
+  company         Company @relation(fields: [company_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "payroll_absence_settlements_company_fk")
+  user            User @relation("PayrollAbsenceUser", fields: [user_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "payroll_absence_settlements_user_fk")
+  creator         User @relation("PayrollAbsenceCreator", fields: [created_by], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "payroll_absence_settlements_creator_fk")
+  reverser        User? @relation("PayrollAbsenceReverser", fields: [reversed_by], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "payroll_absence_settlements_reverser_fk")
+
+  @@unique([company_id, request_key], map: "payroll_absence_settlements_company_id_request_key")
+  @@index([company_id], map: "payroll_absence_settlements_company_id")
+  @@index([user_id, absence_date], map: "payroll_absence_settlements_user_date")
+  @@map("payroll_absence_settlements")
 }
 
 model AttendanceSummary {
@@ -596,6 +673,7 @@ model RemotePhotoEvidence {
 }
 
 model TimeRecord {
+  remote_work_sessions RemoteWorkSession[]
   id                      Int                    @id @default(autoincrement())
   user_id                 Int
   record_time             DateTime               @db.DateTime(0)
@@ -675,4 +753,154 @@ model TenantTransferLog {
   @@index([company_id, created_at], map: "tenant_transfer_logs_company_created")
   @@index([platform_user_id], map: "tenant_transfer_logs_platform_user_fk")
   @@map("tenant_transfer_logs")
+}
+
+model RemoteWorkPolicy {
+  id Int @id @default(autoincrement())
+  company_id Int @unique(map: "remote_work_policies_company_id")
+  enabled Boolean @default(false)
+  enabled_since DateTime? @db.DateTime(0)
+  default_details_required Boolean @default(true)
+  desktop_notifications_enabled Boolean @default(true)
+  reminder_minutes Int @default(10)
+  requirements_changed_at DateTime? @db.DateTime(0)
+  interval_minutes Int @default(120)
+  response_minutes Int @default(20)
+  max_check_ins Int @default(3)
+  retention_days Int @default(180)
+  created_at DateTime @default(now()) @db.DateTime(0)
+  updated_at DateTime @default(now()) @updatedAt @db.DateTime(0)
+  company Company @relation(fields: [company_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_policies_company_fk")
+  @@map("remote_work_policies")
+}
+model RemoteWorkSession {
+  attachments RemoteWorkAttachment[]
+  id Int @id @default(autoincrement())
+  company_id Int
+  user_id Int
+  work_date DateTime @db.Date
+  entry_record_id Int?
+  started_at DateTime @db.DateTime(0)
+  ended_at DateTime? @db.DateTime(0)
+  clock_state RemoteWorkClockState @default(working)
+  interval_minutes Int
+  response_minutes Int
+  max_check_ins Int
+  plan String? @db.Text
+  planned_at DateTime? @db.DateTime(0)
+  deliveries String? @db.Text
+  blockers String? @db.Text
+  links Json?
+  submitted_at DateTime? @db.DateTime(0)
+  review_state RemoteWorkReviewState @default(pending)
+  retention_until DateTime @db.DateTime(0)
+  created_at DateTime @default(now()) @db.DateTime(0)
+  updated_at DateTime @default(now()) @updatedAt @db.DateTime(0)
+  company Company @relation(fields: [company_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_sessions_company_fk")
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_sessions_user_fk")
+  entry_record TimeRecord? @relation(fields: [entry_record_id], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "remote_work_sessions_entry_record_fk")
+  check_ins RemoteWorkCheckIn[]
+  events RemoteWorkEvent[]
+  @@unique([company_id, user_id, work_date], map: "remote_work_sessions_company_user_date")
+  @@index([company_id], map: "remote_work_sessions_company_id")
+  @@index([user_id], map: "remote_work_sessions_user_id")
+  @@index([entry_record_id], map: "remote_work_sessions_entry_record_id")
+  @@index([retention_until], map: "remote_work_sessions_retention_until")
+  @@map("remote_work_sessions")
+}
+model RemoteWorkCheckIn {
+  attachments RemoteWorkAttachment[]
+  id Int @id @default(autoincrement())
+  company_id Int
+  session_id Int
+  ordinal Int
+  due_at DateTime? @db.DateTime(0)
+  expires_at DateTime? @db.DateTime(0)
+  cancelled Boolean @default(false)
+  responded_at DateTime? @db.DateTime(0)
+  activity String? @db.Text
+  explanation String? @db.Text
+  on_time Boolean?
+  created_at DateTime @default(now()) @db.DateTime(0)
+  updated_at DateTime @default(now()) @updatedAt @db.DateTime(0)
+  company Company @relation(fields: [company_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_check_ins_company_fk")
+  session RemoteWorkSession @relation(fields: [session_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_check_ins_session_fk")
+  @@unique([company_id, session_id, ordinal], map: "remote_work_check_ins_company_session_ordinal")
+  @@index([company_id], map: "remote_work_check_ins_company_id")
+  @@index([session_id], map: "remote_work_check_ins_session_id")
+  @@map("remote_work_check_ins")
+}
+model RemoteWorkEvent {
+  attachments RemoteWorkAttachment[]
+  id Int @id @default(autoincrement())
+  company_id Int
+  session_id Int
+  actor_id Int?
+  kind RemoteWorkEventKind
+  body String @db.Text
+  created_at DateTime @default(now()) @db.DateTime(0)
+  company Company @relation(fields: [company_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_events_company_fk")
+  session RemoteWorkSession @relation(fields: [session_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_events_session_fk")
+  actor User? @relation(fields: [actor_id], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "remote_work_events_actor_fk")
+  @@index([company_id], map: "remote_work_events_company_id")
+  @@index([session_id, created_at], map: "remote_work_events_session_created")
+  @@index([actor_id], map: "remote_work_events_actor_id")
+  @@map("remote_work_events")
+}
+enum RemoteWorkClockState {
+  working
+  paused
+  ended
+  unavailable
+}
+
+model RemoteWorkAttachment {
+  id Int @id @default(autoincrement())
+  company_id Int
+  session_id Int
+  event_id Int?
+  check_in_id Int?
+  context_key String @db.VarChar(40)
+  stage RemoteWorkAttachmentStage
+  filename String @db.VarChar(220)
+  mime_type String @db.VarChar(40)
+  byte_size Int
+  sha256 String @db.VarChar(64)
+  file_data Bytes @db.MediumBlob
+  created_at DateTime @default(now()) @db.DateTime(0)
+  company Company @relation(fields: [company_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_attachments_company_fk")
+  session RemoteWorkSession @relation(fields: [session_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_attachments_session_fk")
+  event RemoteWorkEvent? @relation(fields: [event_id], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "remote_work_attachments_event_fk")
+  check_in RemoteWorkCheckIn? @relation(fields: [check_in_id], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "remote_work_attachments_check_in_fk")
+  @@unique([company_id, session_id, context_key, sha256], map: "remote_work_attachments_unique_print")
+  @@index([session_id], map: "remote_work_attachments_session_id")
+  @@index([event_id], map: "remote_work_attachments_event_id")
+  @@index([check_in_id], map: "remote_work_attachments_check_in_id")
+  @@map("remote_work_attachments")
+}
+
+enum RemoteWorkAttachmentStage {
+  plan
+  check_in
+  delivery
+  reply
+}
+
+enum RemoteWorkDetailMode {
+  inherit
+  required
+  exempt
+}
+enum RemoteWorkReviewState {
+  pending
+  clarification_requested
+  replied
+  reviewed
+}
+enum RemoteWorkEventKind {
+  plan
+  delivery
+  clarification_request
+  clarification_reply
+  review
 }

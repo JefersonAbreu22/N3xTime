@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/authStore';
 import { ArrowLeft, ShieldCheck } from 'lucide-react';
@@ -6,6 +6,7 @@ import DashboardSidebar from '../components/dashboard/DashboardSidebar';
 import DashboardHeader from '../components/dashboard/DashboardHeader';
 import MobileBottomNav from '../components/dashboard/MobileBottomNav';
 import FullScreenLoader from '../components/FullScreenLoader';
+import RemoteWorkReminder from '../components/dashboard/remote-work/RemoteWorkReminder';
 import { authApi } from '../services/authApi';
 import {
   getCurrentDashboardPageTitle,
@@ -18,6 +19,7 @@ import {
 const OverviewPage = lazy(() => import('./dashboard/OverviewPage'));
 const MyRecordsPage = lazy(() => import('./dashboard/MyRecordsPage'));
 const MyRequestsPage = lazy(() => import('./dashboard/MyRequestsPage'));
+const RemoteWorkPage = lazy(() => import('./dashboard/RemoteWorkPage'));
 const PendingPage = lazy(() => import('./dashboard/PendingPage'));
 const AnalyticsPage = lazy(() => import('./dashboard/AnalyticsPage'));
 const TeamPage = lazy(() => import('./dashboard/team/TeamLayout'));
@@ -40,6 +42,10 @@ const SmtpTestPage = lazy(() => import('./dashboard/SmtpTestPage'));
 
 export default function Dashboard() {
   const location = useLocation();
+  const contentRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!location.hash) contentRef.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [location.pathname, location.hash]);
   const navigate = useNavigate();
   const auth = useAuthStore();
   const token = auth.token;
@@ -64,6 +70,7 @@ export default function Dashboard() {
   const canSeeTeam = canViewTeam || canManageBiometrics;
   const canApprove = role === 'admin' || leadershipPermissions.includes('approve_requests');
   const canViewReports = role === 'admin' || leadershipPermissions.includes('view_reports');
+  const canViewRemoteTeam = role === 'admin' || role === 'manager' && leadershipPermissions.includes('view_time_records');
   const navSections = useMemo(() => getDashboardNavSections(role, isPlatformAdmin, requiresTimeTracking, leadershipPermissions), [role, isPlatformAdmin, requiresTimeTracking, leadershipPermissions]);
 
   const handleLogout = () => {
@@ -94,10 +101,10 @@ export default function Dashboard() {
   };
 
   return (
-    <div className="app-shell flex h-screen overflow-hidden">
+    <div className="app-shell dashboard-shell flex min-h-0 overflow-hidden">
       <DashboardSidebar navSections={navSections} pathname={location.pathname} user={auth.user} onLogout={handleLogout} />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <DashboardHeader
           currentPageTitle={currentPageTitle}
           profileLabel={profileLabel}
@@ -111,7 +118,7 @@ export default function Dashboard() {
         />
 
         {auth.user?.is_impersonating && (
-          <div className="flex flex-col gap-3 border-b border-[#8ccaca] bg-[#e4f4f4] px-5 py-3 text-sm text-[#014444] sm:flex-row sm:items-center sm:justify-between md:px-8">
+          <div className="flex shrink-0 flex-col gap-3 border-b border-[#8ccaca] bg-[#e4f4f4] px-5 py-3 text-sm text-[#014444] sm:flex-row sm:items-center sm:justify-between md:px-8">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 shrink-0" />
               <span>Você está acessando <strong>{auth.user.company.name}</strong> como Super Admin. Este acesso foi registrado na auditoria global.</span>
@@ -122,11 +129,13 @@ export default function Dashboard() {
           </div>
         )}
 
-        <main className="min-h-0 flex-1 overflow-y-auto p-4 pb-24 md:p-5 md:pb-24 xl:p-6 xl:pb-6">
+        <main ref={contentRef} tabIndex={0} aria-label={currentPageTitle} className="dashboard-content min-h-0 min-w-0 flex-1 overflow-y-auto p-4 md:p-5 xl:p-6">
+          <RemoteWorkReminder />
           <Suspense fallback={<FullScreenLoader />}>
             <Routes>
               <Route path="/" element={<OverviewPage />} />
               <Route path="/my-point" element={requiresTimeTracking ? <MyRecordsPage /> : <Navigate to="/dashboard" replace />} />
+              <Route path="/remote-work" element={requiresTimeTracking || canViewRemoteTeam ? <RemoteWorkPage /> : <Navigate to="/dashboard" replace />} />
               <Route path="/records" element={<Navigate to="/dashboard/my-point" replace />} />
               <Route path="/requests" element={requiresTimeTracking ? <MyRequestsPage /> : <Navigate to="/dashboard" replace />} />
               <Route path="/pending" element={canApprove ? <PendingPage /> : <Navigate to="/dashboard" replace />} />
@@ -155,9 +164,8 @@ export default function Dashboard() {
             </Routes>
           </Suspense>
         </main>
+        <MobileBottomNav items={mobileNavItems} pathname={location.pathname} />
       </div>
-
-      <MobileBottomNav items={mobileNavItems} pathname={location.pathname} />
     </div>
   );
 }

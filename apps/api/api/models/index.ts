@@ -18,9 +18,12 @@ import { EmployeeRequest } from './EmployeeRequest.js';
 import { Holiday } from './Holiday.js';
 import { KioskControl } from './KioskControl.js';
 import { MonthlyClosing } from './MonthlyClosing.js';
+import { PayrollAbsenceSettlement } from './PayrollAbsenceSettlement.js';
+import { BankHoursCompensation } from './BankHoursCompensation.js';
 import { PlatformAuditLog } from './PlatformAuditLog.js';
 import { PlatformUser } from './PlatformUser.js';
 import { RemotePhotoEvidence } from './RemotePhotoEvidence.js';
+import { RemoteWorkPolicy, RemoteWorkSession, RemoteWorkCheckIn, RemoteWorkEvent, RemoteWorkAttachment } from './RemoteWork.js';
 import { TimeRecord } from './TimeRecord.js';
 import { TenantTransferLog } from './TenantTransferLog.js';
 import { User } from './User.js';
@@ -37,6 +40,8 @@ configureTenantModel(CompanyProfile, [], true);
 configureTenantModel(Holiday, ['holiday_date']);
 configureTenantModel(EmployeeRequest);
 configureTenantModel(MonthlyClosing, ['period_month']);
+configureTenantModel(PayrollAbsenceSettlement);
+configureTenantModel(BankHoursCompensation);
 configureTenantModel(AttendanceSummary);
 configureTenantModel(AuditLog);
 configureTenantModel(EmailDeliveryFailure);
@@ -44,6 +49,11 @@ configureTenantModel(EmailDeliveryLog);
 configureTenantModel(RemotePhotoEvidence);
 configureTenantModel(DepartmentHierarchyLevel);
 configureTenantModel(DepartmentLeaderAssignment);
+configureTenantModel(RemoteWorkPolicy, [], true);
+configureTenantModel(RemoteWorkSession);
+configureTenantModel(RemoteWorkCheckIn);
+configureTenantModel(RemoteWorkEvent);
+configureTenantModel(RemoteWorkAttachment);
 
 guardTenantReference(User, 'department_id', Department);
 guardTenantReference(User, 'manager_id', User);
@@ -61,6 +71,12 @@ guardTenantReference(EmployeeRequest, 'target_manager_id', User);
 guardTenantReference(EmployeeRequest, 'target_department_id', Department);
 guardTenantReference(MonthlyClosing, 'closed_by', User);
 guardTenantReference(MonthlyClosing, 'reopened_by', User);
+guardTenantReference(PayrollAbsenceSettlement, 'user_id', User);
+guardTenantReference(PayrollAbsenceSettlement, 'created_by', User);
+guardTenantReference(PayrollAbsenceSettlement, 'reversed_by', User);
+guardTenantReference(BankHoursCompensation, 'user_id', User);
+guardTenantReference(BankHoursCompensation, 'created_by', User);
+guardTenantReference(BankHoursCompensation, 'reversed_by', User);
 guardTenantReference(AuditLog, 'user_id', User);
 guardTenantReference(EmailDeliveryFailure, 'record_id', TimeRecord);
 guardTenantReference(EmailDeliveryFailure, 'user_id', User);
@@ -71,6 +87,14 @@ guardTenantReference(DepartmentHierarchyLevel, 'department_id', Department);
 guardTenantReference(DepartmentLeaderAssignment, 'department_id', Department);
 guardTenantReference(DepartmentLeaderAssignment, 'level_id', DepartmentHierarchyLevel);
 guardTenantReference(DepartmentLeaderAssignment, 'user_id', User);
+guardTenantReference(RemoteWorkSession, 'user_id', User);
+guardTenantReference(RemoteWorkSession, 'entry_record_id', TimeRecord);
+guardTenantReference(RemoteWorkCheckIn, 'session_id', RemoteWorkSession);
+guardTenantReference(RemoteWorkEvent, 'session_id', RemoteWorkSession);
+guardTenantReference(RemoteWorkEvent, 'actor_id', User);
+guardTenantReference(RemoteWorkAttachment, 'session_id', RemoteWorkSession);
+guardTenantReference(RemoteWorkAttachment, 'event_id', RemoteWorkEvent);
+guardTenantReference(RemoteWorkAttachment, 'check_in_id', RemoteWorkCheckIn);
 
 Company.hasMany(User, { foreignKey: 'company_id', as: 'users' });
 User.belongsTo(Company, { foreignKey: 'company_id', as: 'company' });
@@ -100,6 +124,11 @@ export const connectDatabase = async () => {
 };
 
 export {
+  RemoteWorkPolicy,
+  RemoteWorkSession,
+  RemoteWorkCheckIn,
+  RemoteWorkEvent,
+  RemoteWorkAttachment,
   Account,
   AttendanceSummary,
   AuditLog,
@@ -117,6 +146,8 @@ export {
   Holiday,
   KioskControl,
   MonthlyClosing,
+  PayrollAbsenceSettlement,
+  BankHoursCompensation,
   PlatformAuditLog,
   PlatformUser,
   RemotePhotoEvidence,

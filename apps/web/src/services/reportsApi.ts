@@ -1,6 +1,10 @@
 import { http } from './http';
+import type { BankHoursLeave } from './bankHoursCompensationsApi';
 
 type DailyBalance = {
+  compensatedMinutes?: number;
+  scheduledCompensationMinutes?: number;
+  compensations?: BankHoursLeave[];
   date: string;
   entryTime: string | null;
   exitTime: string | null;
@@ -8,6 +12,8 @@ type DailyBalance = {
   requiredMinutes: number;
   expectedMinutes: number;
   balanceMinutes: number;
+  rawBalanceMinutes?: number;
+  payrollSettledMinutes?: number;
   hasCompleteJourney: boolean;
   nightMinutes: number;
   isHoliday: boolean;
@@ -17,6 +23,10 @@ type DailyBalance = {
 };
 
 export type BankHoursMetrics = {
+  compensatedMinutesTotal?: number;
+  reservedCompensationMinutes?: number;
+  rawBalanceMinutesTotal?: number;
+  payrollSettledMinutesTotal?: number;
   workedMinutesTotal: number;
   requiredMinutesTotal: number;
   expectedMinutesTotal: number;
@@ -33,6 +43,8 @@ export type BankHoursMetrics = {
   dailyBalances: DailyBalance[];
   latestDailyBalance: DailyBalance | null;
   monthlyBreakdown: Array<{
+    compensatedMinutes?: number;
+    payrollSettledMinutes?: number;
     month: string;
     workedMinutes: number;
     requiredMinutes: number;
@@ -84,6 +96,11 @@ export type MonthlyClosingMutationResponse = {
 };
 
 type DailyView = {
+  compensatedMinutes?: number;
+  scheduledCompensationMinutes?: number;
+  compensations?: BankHoursLeave[];
+  rawBalanceMinutes?: number;
+  payrollSettledMinutes?: number;
   date?: string;
   holidayType?: 'paid' | 'unpaid' | null;
   status: 'absent' | 'in_progress' | 'complete';
@@ -126,6 +143,11 @@ export type DailySheetResponse = {
       daily_workload_minutes: number;
     } | null;
     summary: {
+      compensatedMinutes?: number;
+      scheduledCompensationMinutes?: number;
+      compensations?: BankHoursLeave[];
+      rawBalanceMinutes?: number;
+      payrollSettledMinutes?: number;
       status: 'absent' | 'in_progress' | 'complete';
       workedMinutes: number;
       requiredMinutes: number;
@@ -229,7 +251,7 @@ export type HrSummaryResponse = {
         userId: number;
         userName: string;
         departmentName: string;
-        requestType: 'medical_certificate' | 'declaration' | 'vacation' | 'day_off' | 'external_work';
+        requestType: 'medical_certificate' | 'declaration' | 'vacation' | 'day_off' | 'external_work' | 'bank_hours_compensation';
         requestStatus: 'pending' | 'approved' | 'rejected';
         reason: string;
         hasRecordToday: boolean;

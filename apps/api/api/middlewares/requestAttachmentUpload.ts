@@ -1,7 +1,9 @@
 import fs from 'fs';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import multer from 'multer';
 import { fileURLToPath } from 'url';
+import { withUploadContext } from './withUploadContext.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,7 +30,7 @@ const normalizeFilename = (originalName: string) => {
     .replace(/^-|-$/g, '')
     .slice(0, 60);
 
-  return `${Date.now()}-${basename || 'anexo'}${extension}`;
+  return `${Date.now()}-${randomUUID()}-${basename || 'anexo'}${extension}`;
 };
 
 const storage = multer.diskStorage({
@@ -40,7 +42,7 @@ const storage = multer.diskStorage({
   },
 });
 
-export const requestAttachmentUpload = multer({
+const upload = multer({
   storage,
   limits: {
     fileSize: 10 * 1024 * 1024,
@@ -57,4 +59,6 @@ export const requestAttachmentUpload = multer({
     error.statusCode = 400;
     callback(error);
   },
-});
+}).single('attachment');
+
+export const requestAttachmentUpload = withUploadContext(upload);

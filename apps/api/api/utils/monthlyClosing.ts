@@ -1,4 +1,5 @@
 import { MonthlyClosing } from '../models/MonthlyClosing.js';
+import type { Transaction } from 'sequelize';
 
 const parseDateLike = (value: Date | string) => {
   if (value instanceof Date) return value;
@@ -23,10 +24,12 @@ export const getPeriodMonthFromDate = (value: Date | string) => {
 
 export const assertPeriodOpen = async (
   value: Date | string,
-  actionLabel = 'realizar alterações nesta competência'
+  actionLabel = 'realizar alterações nesta competência',
+  transaction?: Transaction
 ) => {
   const periodMonth = getPeriodMonthFromDate(value);
   const closure = await MonthlyClosing.findOne({
+    transaction,
     where: {
       period_month: periodMonth,
       status: 'closed',

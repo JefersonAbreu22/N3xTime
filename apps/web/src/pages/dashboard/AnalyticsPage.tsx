@@ -1,465 +1,135 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, ArrowDownRight, ArrowUpRight, CalendarRange, Download, Filter, RotateCcw, Search, TrendingDown, TrendingUp, Users } from 'lucide-react';
+import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Building2, CalendarDays, ChartNoAxesCombined, CheckCheck, ChevronRight, CircleAlert, Clock3, Download, Filter, Grid2X2, Info, RefreshCw, RotateCcw, Search, TrendingUp, Users, X } from 'lucide-react';
 import { useAuthStore } from '../../stores/authStore';
 import { departmentsApi } from '../../services/departmentsApi';
-import { reportsApi, type AttendanceReportResponse, type HrSummaryResponse } from '../../services/reportsApi';
-import { formatMinutes, monthStartKey, requestStatusLabel, requestTypeLabel, todayKey } from '../../components/dashboard/dashboardUtils';
+import { reportsApi } from '../../services/reportsApi';
+import { formatMinutes } from '../../components/dashboard/dashboardUtils';
+import { analyzeRows, analyticsRangeStart, analyticsToday, compactDate, csvCell, indexOccurrences, signedMinutes, type AttendanceRow } from '../../components/dashboard/analytics/analyticsModel';
+import { BalanceBars, BalanceEvolution } from '../../components/dashboard/analytics/AnalyticsCharts';
+import AnalyticsDrawer from '../../components/dashboard/analytics/AnalyticsDrawer';
+import AnalyticsJourneyGrid from '../../components/dashboard/analytics/AnalyticsJourneyGrid';
+import AnalyticsTrends from '../../components/dashboard/analytics/AnalyticsTrends';
+import '../../components/dashboard/analytics/analytics.css';
 
-type AttendanceRow = AttendanceReportResponse['data'][number];
-type BalanceMode = 'balance' | 'overtime' | 'deficit';
-type BalanceStatus = 'all' | 'positive' | 'negative' | 'neutral';
-type SortMode = 'balance_desc' | 'balance_asc' | 'name' | 'worked_desc';
-type DailyView = AttendanceRow['allDailyViews'][number];
-type Occurrence = HrSummaryResponse['data']['absenceDocuments'][number];
-type RhythmTone = 'excellent' | 'good' | 'attention' | 'critical' | 'authorized' | 'external' | 'neutral';
-const EMPTY_ROWS: AttendanceRow[] = [];
-
-const dateKeyDaysAgo = (days: number) => {
-  const date = new Date();
-  date.setDate(date.getDate() - days);
-  return date.toISOString().slice(0, 10);
-};
-
-const decimalHours = (minutes: number) => `${(minutes / 60).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}h`;
-const signedMinutes = (minutes: number) => `${minutes > 0 ? '+' : minutes < 0 ? '−' : ''}${formatMinutes(Math.abs(minutes))}`;
-
-const shortName = (name: string) => {
-  const parts = name.trim().split(/\s+/);
-  return parts.length > 1 ? `${parts[0]} ${parts[parts.length - 1]}` : name;
-};
-
-const getModeValue = (row: AttendanceRow, mode: BalanceMode) => {
-  if (mode === 'overtime') return row.bankHours.overtimeMinutes;
-  if (mode === 'deficit') return -row.bankHours.deficitMinutes;
-  return row.bankHours.balanceMinutesTotal;
-};
-
-const getRhythmCell = (day: DailyView, occurrence?: Occurrence) => {
-  const future = Boolean(day.date && day.date > todayKey());
-  if (future) return { tone: 'neutral' as RhythmTone, label: 'Data futura', score: null };
-  if (occurrence?.status === 'approved') {
-    if (occurrence.requestType === 'external_work') return { tone: 'external' as RhythmTone, label: 'Trabalho externo aprovado', score: null };
-    return { tone: 'authorized' as RhythmTone, label: `${requestTypeLabel(occurrence.requestType)} aprovado`, score: null };
-  }
-  if (occurrence?.status === 'pending') return { tone: 'attention' as RhythmTone, label: `${requestTypeLabel(occurrence.requestType)} pendente`, score: null };
-  if (day.holidayType) return { tone: 'authorized' as RhythmTone, label: day.holidayType === 'paid' ? 'Feriado remunerado' : 'Feriado não remunerado', score: null };
-  if ((day.expectedMinutes ?? 0) === 0 && !day.timeline?.length) return { tone: 'neutral' as RhythmTone, label: 'Sem jornada prevista', score: null };
-  if (!day.timeline?.length) return { tone: 'critical' as RhythmTone, label: 'Sem marcação', score: 0 };
-  if (day.status === 'complete' && day.balanceMinutes >= 0) return { tone: 'excellent' as RhythmTone, label: 'Jornada completa', score: 100 };
-  if (day.status === 'complete' && day.balanceMinutes >= -30) return { tone: 'good' as RhythmTone, label: 'Jornada completa com pequena variação', score: 80 };
-  if (day.status === 'complete') return { tone: 'attention' as RhythmTone, label: 'Jornada completa com déficit', score: 55 };
-  return { tone: 'attention' as RhythmTone, label: 'Marcações incompletas', score: 35 };
-};
-
-const RHYTHM_CLASSES: Record<RhythmTone, string> = {
-  excellent: 'bg-[#075f55] hover:bg-[#064b44] ring-[#075f55]',
-  good: 'bg-[#4da58e] hover:bg-[#3a8e78] ring-[#4da58e]',
-  attention: 'bg-[#e3b64f] hover:bg-[#cc9d31] ring-[#e3b64f]',
-  critical: 'bg-[#c44b4b] hover:bg-[#aa3636] ring-[#c44b4b]',
-  authorized: 'bg-[#816da8] hover:bg-[#6d5993] ring-[#816da8]',
-  external: 'bg-[#3f82b5] hover:bg-[#306f9e] ring-[#3f82b5]',
-  neutral: 'bg-[#dedbdb] hover:bg-[#ccc8c8] ring-[#aaa5a5]',
-};
-
-function TeamRhythmHeatmap({
-  rows,
-  occurrences,
-  selectedUserId,
-  selectedDate,
-  onSelect,
-}: {
-  rows: AttendanceRow[];
-  occurrences: Map<string, Occurrence>;
-  selectedUserId: number | null;
-  selectedDate: string | null;
-  onSelect: (userId: number, date: string) => void;
-}) {
-  const dates = rows[0]?.allDailyViews.filter((day) => day.date).map((day) => day.date!) ?? [];
-
-  if (!rows.length || !dates.length) return <div className="flex h-56 items-center justify-center text-sm text-[#6e6a6a]">Sem dados diários para montar o mapa de ritmo.</div>;
-
-  return (
-    <div className="overflow-auto">
-      <table className="min-w-max border-separate border-spacing-x-1 border-spacing-y-1.5">
-        <thead>
-          <tr>
-            <th className="sticky left-0 z-20 min-w-[190px] bg-white px-2 text-left text-[10px] font-bold uppercase tracking-[0.12em] text-[#6e6a6a]">Colaborador</th>
-            {dates.map((date) => <th key={date} className="w-7 min-w-7 pb-1 text-center text-[9px] font-semibold text-[#8b8686]"><span className="block">{new Date(`${date}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'narrow' })}</span><span>{date.slice(8, 10)}</span></th>)}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => {
-            const viewsByDate = new Map(row.allDailyViews.filter((day) => day.date).map((day) => [day.date!, day]));
-            return (
-              <tr key={row.userId}>
-                <th className="sticky left-0 z-10 max-w-[190px] bg-white px-2 py-0.5 text-left">
-                  <button type="button" className="block w-full truncate text-left text-xs font-semibold text-[#393636] hover:text-[#026666]" onClick={() => onSelect(row.userId, dates[dates.length - 1])}>{row.name}</button>
-                  <span className="block truncate text-[9px] font-normal text-[#8b8686]">{row.departmentName || 'Sem setor'}</span>
-                </th>
-                {dates.map((date) => {
-                  const day = viewsByDate.get(date);
-                  if (!day) return <td key={date}><span className="block h-7 w-7 rounded-md bg-[#efeded]" /></td>;
-                  const occurrence = occurrences.get(`${row.userId}:${date}`);
-                  const cell = getRhythmCell(day, occurrence);
-                  const selected = selectedUserId === row.userId && selectedDate === date;
-                  const detail = [cell.label, `Trabalhado: ${formatMinutes(day.workedMinutes)}`, `Previsto: ${formatMinutes(day.expectedMinutes ?? 0)}`, `Saldo: ${signedMinutes(day.balanceMinutes)}`];
-                  if (occurrence) detail.push(`${requestTypeLabel(occurrence.requestType)} · ${requestStatusLabel(occurrence.status)}${occurrence.reason ? ` · ${occurrence.reason}` : ''}`);
-                  return (
-                    <td key={date}>
-                      <button type="button" onClick={() => onSelect(row.userId, date)} title={`${row.name} · ${new Date(`${date}T12:00:00`).toLocaleDateString('pt-BR')}\n${detail.join('\n')}`} aria-label={`${row.name}, ${date}: ${cell.label}`} className={`block h-7 w-7 rounded-md transition-transform hover:scale-110 focus:outline-none ${RHYTHM_CLASSES[cell.tone]} ${selected ? 'ring-2 ring-offset-2' : ''}`} />
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function DivergingBalanceChart({
-  rows,
-  mode,
-  selectedUserId,
-  onSelect,
-}: {
-  rows: AttendanceRow[];
-  mode: BalanceMode;
-  selectedUserId: number | null;
-  onSelect: (userId: number) => void;
-}) {
-  const width = Math.max(780, 84 + rows.length * 92);
-  const height = 470;
-  const zeroY = 205;
-  const maximumBarHeight = 145;
-  const values = rows.map((row) => getModeValue(row, mode));
-  const maximum = Math.max(...values.map(Math.abs), 60);
-  const roundedMaximum = Math.ceil(maximum / 60) * 60;
-
-  if (!rows.length) {
-    return <div className="flex h-[420px] items-center justify-center text-sm text-[#6e6a6a]">Nenhum colaborador corresponde aos filtros selecionados.</div>;
-  }
-
-  return (
-    <div className="overflow-x-auto pb-2">
-      <svg viewBox={`0 0 ${width} ${height}`} style={{ minWidth: `${width}px` }} className="h-[470px] w-full" role="img" aria-label="Gráfico de saldo de horas por colaborador">
-        <rect x="0" y="0" width={width} height={height} fill="#fff" />
-        {[1, 0.5, 0, -0.5, -1].map((ratio) => {
-          const y = zeroY - ratio * maximumBarHeight;
-          return (
-            <g key={ratio}>
-              <line x1="62" y1={y} x2={width - 18} y2={y} stroke={ratio === 0 ? '#8f8a8a' : '#ebe8e8'} strokeWidth={ratio === 0 ? 1.6 : 1} strokeDasharray={ratio === 0 ? undefined : '4 5'} />
-              <text x="52" y={y + 4} textAnchor="end" fontSize="10" fill="#8b8686">{ratio === 0 ? '0h' : decimalHours(roundedMaximum * ratio)}</text>
-            </g>
-          );
-        })}
-
-        {rows.map((row, index) => {
-          const value = getModeValue(row, mode);
-          const barHeight = Math.abs(value / roundedMaximum) * maximumBarHeight;
-          const x = 78 + index * 92;
-          const y = value >= 0 ? zeroY - barHeight : zeroY;
-          const selected = selectedUserId === row.userId;
-          const color = value > 0 ? '#027878' : value < 0 ? '#b43737' : '#aaa5a5';
-          return (
-            <g
-              key={row.userId}
-              role="button"
-              tabIndex={0}
-              aria-label={`${row.name}: ${signedMinutes(value)}`}
-              className="cursor-pointer outline-none"
-              onClick={() => onSelect(row.userId)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') onSelect(row.userId);
-              }}
-            >
-              <title>{`${row.name} · ${row.departmentName || 'Sem setor'} · ${signedMinutes(value)}`}</title>
-              {selected && <rect x={x - 15} y="35" width="78" height="385" rx="12" fill="#edf8f8" stroke="#bcdede" />}
-              <rect x={x} y={value === 0 ? zeroY - 2 : y} width="48" height={value === 0 ? 4 : Math.max(barHeight, 3)} rx="6" fill={color} opacity={selected ? 1 : 0.88} />
-              <text x={x + 24} y={value >= 0 ? Math.max(y - 9, 24) : Math.min(y + barHeight + 16, 362)} textAnchor="middle" fontSize="11" fontWeight="700" fill={color}>
-                {signedMinutes(value)}
-              </text>
-              <foreignObject x={x - 14} y="374" width="76" height="76">
-                <div className={`flex h-full items-start justify-center px-1 text-center text-[10px] leading-[1.25] ${selected ? 'font-bold text-[#026666]' : 'font-medium text-[#4c4848]'}`}>
-                  {shortName(row.name)}
-                </div>
-              </foreignObject>
-            </g>
-          );
-        })}
-        <text x="16" y="27" fontSize="10" fontWeight="700" fill="#6e6a6a" letterSpacing="1.2">HORAS</text>
-        <text x={width / 2} y="460" textAnchor="middle" fontSize="10" fontWeight="700" fill="#6e6a6a" letterSpacing="1.2">COLABORADORES</text>
-      </svg>
-    </div>
-  );
-}
-
-function CollaboratorTrend({ row }: { row: AttendanceRow }) {
-  const days = [...row.allDailyViews].filter((day) => day.date).sort((first, second) => (first.date ?? '').localeCompare(second.date ?? ''));
-  let runningBalance = 0;
-  const points = days.map((day) => {
-    runningBalance += day.balanceMinutes;
-    return { date: day.date!, value: runningBalance };
-  });
-
-  if (!points.length) return <div className="flex h-32 items-center justify-center text-sm text-[#6e6a6a]">Sem evolução diária no período.</div>;
-
-  const width = 560;
-  const height = 150;
-  const values = [...points.map((point) => point.value), 0];
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const spread = Math.max(max - min, 60);
-  const x = (index: number) => 8 + (index / Math.max(points.length - 1, 1)) * (width - 16);
-  const y = (value: number) => 10 + ((max - value) / spread) * (height - 20);
-  const path = points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${x(index)} ${y(point.value)}`).join(' ');
-  const last = points[points.length - 1];
-
-  return (
-    <div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-36 w-full" role="img" aria-label={`Evolução do saldo de ${row.name}`}>
-        <line x1="0" y1={y(0)} x2={width} y2={y(0)} stroke="#d9d7d7" strokeDasharray="4 4" />
-        <path d={path} fill="none" stroke={last.value < 0 ? '#b43737' : '#026666'} strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
-        {points.map((point, index) => (
-          <circle key={point.date} cx={x(index)} cy={y(point.value)} r={index === points.length - 1 ? 5 : 2.5} fill={point.value < 0 ? '#b43737' : '#026666'}>
-            <title>{`${new Date(`${point.date}T12:00:00`).toLocaleDateString('pt-BR')}: ${signedMinutes(point.value)}`}</title>
-          </circle>
-        ))}
-      </svg>
-      <div className="flex justify-between text-[10px] font-medium uppercase tracking-[0.1em] text-[#8b8686]">
-        <span>{new Date(`${points[0].date}T12:00:00`).toLocaleDateString('pt-BR')}</span><span>Saldo acumulado</span><span>{new Date(`${last.date}T12:00:00`).toLocaleDateString('pt-BR')}</span>
-      </div>
-    </div>
-  );
-}
+type View = 'overview' | 'rhythm' | 'balance' | 'trends';
+type Status = 'all' | 'negative' | 'positive' | 'neutral' | 'attention';
+type Sort = 'attention' | 'balance_asc' | 'balance_desc' | 'name';
+const EMPTY: AttendanceRow[] = [];
+const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
 
 export default function AnalyticsPage() {
   const auth = useAuthStore();
-  const [startDate, setStartDate] = useState(monthStartKey());
-  const [endDate, setEndDate] = useState(todayKey());
+  const today = analyticsToday();
+  const [startDate, setStartDate] = useState(analyticsRangeStart('month', today));
+  const [endDate, setEndDate] = useState(today);
   const [departmentId, setDepartmentId] = useState('');
   const [userId, setUserId] = useState('');
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<BalanceStatus>('all');
-  const [sort, setSort] = useState<SortMode>('balance_desc');
-  const [mode, setMode] = useState<BalanceMode>('balance');
-  const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const enabled = !!auth.token && auth.user?.role !== 'employee' && startDate <= endDate;
-
-  const departments = useQuery({
-    queryKey: ['analytics', 'departments'],
-    queryFn: async () => (await departmentsApi.list()).data,
-    enabled: !!auth.token && auth.user?.role !== 'employee',
-  });
-
-  const attendance = useQuery({
-    queryKey: ['analytics', 'attendance', startDate, endDate, departmentId],
-    queryFn: async () => (await reportsApi.attendance({ startDate, endDate, departmentId: departmentId ? Number(departmentId) : undefined })).data,
-    enabled,
-  });
-
-  const summary = useQuery({
-    queryKey: ['analytics', 'summary', startDate, endDate, departmentId],
-    queryFn: async () => (await reportsApi.hrSummary({ startDate, endDate, departmentId: departmentId ? Number(departmentId) : undefined })).data,
-    enabled,
-  });
-
-  const baseRows = attendance.data ?? EMPTY_ROWS;
-  const availableUsers = useMemo(() => [...baseRows].sort((first, second) => first.name.localeCompare(second.name, 'pt-BR')), [baseRows]);
-  const rows = useMemo(() => {
-    const normalizedSearch = search.trim().toLocaleLowerCase('pt-BR');
-    return baseRows
-      .filter((row) => !userId || row.userId === Number(userId))
-      .filter((row) => !normalizedSearch || `${row.name} ${row.departmentName}`.toLocaleLowerCase('pt-BR').includes(normalizedSearch))
-      .filter((row) => {
-        const balance = row.bankHours.balanceMinutesTotal;
-        if (status === 'positive') return balance > 0;
-        if (status === 'negative') return balance < 0;
-        if (status === 'neutral') return balance === 0;
-        return true;
-      })
-      .sort((first, second) => {
-        if (sort === 'name') return first.name.localeCompare(second.name, 'pt-BR');
-        if (sort === 'balance_asc') return first.bankHours.balanceMinutesTotal - second.bankHours.balanceMinutesTotal;
-        if (sort === 'worked_desc') return second.bankHours.workedMinutesTotal - first.bankHours.workedMinutesTotal;
-        return second.bankHours.balanceMinutesTotal - first.bankHours.balanceMinutesTotal;
-      });
-  }, [baseRows, search, sort, status, userId]);
-
-  const occurrences = useMemo(() => new Map(
-    (summary.data?.absenceDocuments ?? []).map((occurrence) => [`${occurrence.userId}:${occurrence.targetDate}`, occurrence]),
-  ), [summary.data?.absenceDocuments]);
-
-  const totals = useMemo(() => rows.reduce((result, row) => {
-    const balance = row.bankHours.balanceMinutesTotal;
-    result.balance += balance;
-    result.worked += row.bankHours.workedMinutesTotal;
-    result.expected += row.bankHours.expectedMinutesTotal;
-    if (balance > 0) result.positive += 1;
-    else if (balance < 0) result.negative += 1;
-    else result.neutral += 1;
-    return result;
-  }, { balance: 0, worked: 0, expected: 0, positive: 0, negative: 0, neutral: 0 }), [rows]);
-
-  const selectedRow = rows.find((row) => row.userId === selectedUserId) ?? (userId ? rows[0] : null);
-  const selectedDay = selectedRow?.allDailyViews.find((day) => day.date === selectedDate) ?? null;
-  const selectedOccurrence = selectedRow && selectedDate ? occurrences.get(`${selectedRow.userId}:${selectedDate}`) : undefined;
-  const positiveRanking = [...rows].filter((row) => row.bankHours.balanceMinutesTotal > 0).sort((a, b) => b.bankHours.balanceMinutesTotal - a.bankHours.balanceMinutesTotal).slice(0, 5);
-  const negativeRanking = [...rows].filter((row) => row.bankHours.balanceMinutesTotal < 0).sort((a, b) => a.bankHours.balanceMinutesTotal - b.bankHours.balanceMinutesTotal).slice(0, 5);
-  const trendRows = useMemo(() => rows.map((row) => {
-    const scheduledDays = [...row.allDailyViews]
-      .filter((day) => day.date && day.date <= todayKey() && (day.expectedMinutes ?? 0) > 0)
-      .sort((first, second) => (first.date ?? '').localeCompare(second.date ?? ''));
-    const middle = Math.ceil(scheduledDays.length / 2);
-    const firstHalf = scheduledDays.slice(0, middle);
-    const secondHalf = scheduledDays.slice(middle);
-    const average = (days: typeof scheduledDays) => days.length ? days.reduce((sum, day) => sum + day.balanceMinutes, 0) / days.length : 0;
-    const change = secondHalf.length ? average(secondHalf) - average(firstHalf) : 0;
-    return { row, change, direction: change >= 15 ? 'improving' as const : change <= -15 ? 'worsening' as const : 'stable' as const };
-  }), [rows]);
-  const improving = trendRows.filter((item) => item.direction === 'improving').sort((a, b) => b.change - a.change);
-  const worsening = trendRows.filter((item) => item.direction === 'worsening').sort((a, b) => a.change - b.change);
-  const departmentHealth = useMemo(() => {
-    const groups = new Map<string, { score: number; count: number; people: number }>();
-    for (const row of rows) {
-      const name = row.departmentName || 'Sem setor';
-      const group = groups.get(name) ?? { score: 0, count: 0, people: 0 };
-      group.people += 1;
-      for (const day of row.allDailyViews) {
-        if (!day.date) continue;
-        const cell = getRhythmCell(day, occurrences.get(`${row.userId}:${day.date}`));
-        if (cell.score !== null) { group.score += cell.score; group.count += 1; }
-      }
-      groups.set(name, group);
+  const [status, setStatus] = useState<Status>('all');
+  const [sort, setSort] = useState<Sort>('attention');
+  const [view, setView] = useState<View>('overview');
+  const [mode, setMode] = useState<'balance' | 'overtime' | 'deficit'>('balance');
+  const [moreFilters, setMoreFilters] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [selection, setSelection] = useState<{ userId: number; date: string | null } | null>(null);
+  const validDates = Boolean(/^\d{4}-\d{2}-\d{2}$/.test(startDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate) && startDate <= endDate);
+  const enabled = Boolean(auth.token && auth.user?.role !== 'employee' && validDates);
+  const companyId = auth.user?.company?.id;
+  const departments = useQuery({ queryKey: ['analytics', companyId, 'departments'], queryFn: async () => (await departmentsApi.list()).data, enabled: Boolean(auth.token && auth.user?.role !== 'employee') });
+  const attendance = useQuery({ queryKey: ['analytics', companyId, 'attendance', startDate, endDate, departmentId], queryFn: async () => (await reportsApi.attendance({ startDate, endDate, departmentId: departmentId ? Number(departmentId) : undefined })).data, enabled });
+  const summary = useQuery({ queryKey: ['analytics', companyId, 'summary', startDate, endDate, departmentId], queryFn: async () => (await reportsApi.hrSummary({ startDate, endDate, departmentId: departmentId ? Number(departmentId) : undefined })).data, enabled });
+  const baseRows = attendance.data ?? EMPTY;
+  const occurrences = useMemo(() => indexOccurrences(summary.data?.absenceDocuments ?? []), [summary.data?.absenceDocuments]);
+  const people = useMemo(() => analyzeRows(baseRows, occurrences, today), [baseRows, occurrences, today]);
+  const filtered = useMemo(() => people.filter(person => {
+    const row = person.row;
+    return (!userId || row.userId === Number(userId)) && (!search.trim() || normalize(`${row.name} ${row.departmentName}`).includes(normalize(search.trim()))) && (
+      status === 'all' || status === 'attention' && person.missing + person.incomplete + person.pending > 0 || status === 'negative' && row.bankHours.balanceMinutesTotal < 0 || status === 'positive' && row.bankHours.balanceMinutesTotal > 0 || status === 'neutral' && row.bankHours.balanceMinutesTotal === 0
+    );
+  }).sort((a, b) => sort === 'name' ? a.row.name.localeCompare(b.row.name, 'pt-BR') : sort === 'balance_asc' ? a.row.bankHours.balanceMinutesTotal - b.row.bankHours.balanceMinutesTotal : sort === 'balance_desc' ? b.row.bankHours.balanceMinutesTotal - a.row.bankHours.balanceMinutesTotal : (b.missing + b.incomplete + b.pending) - (a.missing + a.incomplete + a.pending) || a.row.name.localeCompare(b.row.name, 'pt-BR')), [people, userId, search, status, sort]);
+  const rows = useMemo(() => filtered.map(person => person.row), [filtered]);
+  const totals = useMemo(() => filtered.reduce((total, person) => {
+    const bank = person.row.bankHours;
+    return { balance: total.balance + bank.balanceMinutesTotal, credit: total.credit + Math.max(0, bank.balanceMinutesTotal), debt: total.debt + Math.max(0, -bank.balanceMinutesTotal), worked: total.worked + bank.workedMinutesTotal, expected: total.expected + bank.expectedMinutesTotal,
+      eligible: total.eligible + person.eligible, complete: total.complete + person.complete, missing: total.missing + person.missing, incomplete: total.incomplete + person.incomplete, pending: total.pending + person.pending,
+      attention: total.attention + Number(person.missing + person.incomplete + person.pending > 0), settled: total.settled + (bank.payrollSettledMinutesTotal ?? 0) };
+  }, { balance: 0, credit: 0, debt: 0, worked: 0, expected: 0, eligible: 0, complete: 0, missing: 0, incomplete: 0, pending: 0, attention: 0, settled: 0 }), [filtered]);
+  const regularity = totals.eligible ? Math.round(totals.complete / totals.eligible * 100) : null;
+  const priorities = [...filtered].filter(person => person.missing + person.incomplete + person.pending > 0).sort((a, b) => (b.pending + b.missing + b.incomplete) - (a.pending + a.missing + a.incomplete)).slice(0, 5);
+  const sectors = useMemo(() => {
+    const groups = new Map<string, { name: string; people: number; complete: number; eligible: number; balance: number }>();
+    for (const person of filtered) {
+      const name = person.row.departmentName || 'Sem setor';
+      const group = groups.get(name) ?? { name, people: 0, complete: 0, eligible: 0, balance: 0 };
+      group.people++; group.complete += person.complete; group.eligible += person.eligible; group.balance += person.row.bankHours.balanceMinutesTotal; groups.set(name, group);
     }
-    return [...groups.entries()].map(([name, group]) => ({ name, people: group.people, score: group.count ? Math.round(group.score / group.count) : 100 })).sort((a, b) => b.score - a.score);
-  }, [occurrences, rows]);
-
-  const applyPreset = (preset: 'month' | '30' | '90') => {
-    setEndDate(todayKey());
-    setStartDate(preset === 'month' ? monthStartKey() : dateKeyDaysAgo(preset === '30' ? 29 : 89));
+    return [...groups.values()].map(group => ({ ...group, rate: group.eligible ? Math.round(group.complete / group.eligible * 100) : null })).sort((a, b) => (a.rate ?? 101) - (b.rate ?? 101));
+  }, [filtered]);
+  const selected = filtered.find(person => person.row.userId === selection?.userId);
+  const dates = [...new Set(rows.flatMap(row => row.allDailyViews.map(day => day.date).filter((date): date is string => Boolean(date))))].sort();
+  const loading = attendance.isLoading || summary.isLoading;
+  const failed = attendance.isError || summary.isError;
+  const dataReady = validDates && !loading && !failed;
+  const canReview = auth.user?.role === 'admin' || auth.user?.role === 'manager' && (!auth.user.leadership_permissions || auth.user.leadership_permissions.includes('approve_requests'));
+  const openPerson = (id: number, date?: string) => {
+    const person = filtered.find(person => person.row.userId === id);
+    const suggested = person?.days.find(day => day.tone === 'missing' || day.tone === 'incomplete')?.day.date;
+    setSelection({ userId: id, date: date ?? suggested ?? person?.days.filter(day => day.day.date! <= today).slice(-1)[0]?.day.date ?? null });
   };
-
-  const resetFilters = () => {
-    setStartDate(monthStartKey()); setEndDate(todayKey()); setDepartmentId(''); setUserId(''); setSearch(''); setStatus('all'); setSort('balance_desc'); setMode('balance'); setSelectedUserId(null); setSelectedDate(null);
-  };
-
-  const downloadCsv = () => {
-    const header = ['Colaborador', 'Setor', 'Trabalhadas', 'Previstas', 'Saldo', 'Extras', 'Déficit'];
-    const csvRows = rows.map((row) => [row.name, row.departmentName, row.bankHours.workedMinutesTotal, row.bankHours.expectedMinutesTotal, row.bankHours.balanceMinutesTotal, row.bankHours.overtimeMinutes, row.bankHours.deficitMinutes]);
-    const content = [header, ...csvRows].map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(';')).join('\r\n');
+  const preset = (value: 'month' | '30' | '90') => { setStartDate(analyticsRangeStart(value, today)); setEndDate(today); setSelection(null); };
+  const reset = () => { preset('month'); setDepartmentId(''); setUserId(''); setSearch(''); setStatus('all'); setSort('attention'); setShowAll(false); };
+  const retry = () => { void attendance.refetch(); void summary.refetch(); void departments.refetch(); };
+  const exportCsv = () => {
+    const header = ['Colaborador', 'Setor', 'Trabalhadas (min)', 'Previstas (min)', 'Saldo (min)', 'Quitado em folha (min)', 'Dias sem marcação', 'Dias incompletos', 'Pendências'];
+    const content = [header.map(csvCell).join(';'), ...filtered.map(person => [person.row.name, person.row.departmentName, person.row.bankHours.workedMinutesTotal, person.row.bankHours.expectedMinutesTotal, person.row.bankHours.balanceMinutesTotal, person.row.bankHours.payrollSettledMinutesTotal ?? 0, person.missing, person.incomplete, person.pending].map(csvCell).join(';'))].join('\r\n');
     const url = URL.createObjectURL(new Blob([`\uFEFF${content}`], { type: 'text/csv;charset=utf-8' }));
-    const anchor = document.createElement('a');
-    anchor.href = url; anchor.download = `analise-banco-horas-${startDate}-${endDate}.csv`; anchor.click(); URL.revokeObjectURL(url);
+    const anchor = document.createElement('a'); anchor.href = url; anchor.download = `analises-${startDate}-${endDate}.csv`; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-
   if (auth.user?.role === 'employee') return null;
 
-  return (
-    <div className="space-y-6">
-      <section className="overflow-hidden rounded-2xl border border-[#dceaea] bg-white shadow-sm">
-        <div className="grid lg:grid-cols-[1.2fr_0.8fr]">
-          <div className="border-b border-[#dceaea] bg-gradient-to-br from-[#e9f7f6] via-[#f7fbfb] to-white p-6 lg:border-b-0 lg:border-r lg:p-7">
-            <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-[#026666]"><Activity className="h-4 w-4" /> Central de análises</div>
-            <h1 className="mt-3 text-3xl font-semibold tracking-[-0.05em] text-[#191717] md:text-4xl">Banco de horas, pessoa por pessoa</h1>
-            <p className="mt-3 max-w-3xl text-sm leading-6 text-[#6e6a6a]">Créditos sobem, débitos descem. Explore a equipe, encontre desequilíbrios e abra a evolução individual com um clique.</p>
-          </div>
-          <div className="flex items-center p-6 lg:p-7"><div className="w-full"><div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#6e6a6a]">Saldo líquido da visão atual</div><div className={`mt-2 text-4xl font-bold tracking-[-0.05em] ${totals.balance < 0 ? 'text-[#b43737]' : 'text-[#026666]'}`}>{signedMinutes(totals.balance)}</div><div className="mt-2 text-sm text-[#6e6a6a]">{rows.length} colaborador(es) · {startDate.split('-').reverse().join('/')} a {endDate.split('-').reverse().join('/')}</div></div></div>
-        </div>
-      </section>
+  return <div className={`analytics ${view === 'rhythm' ? 'is-journeys' : ''}`}>
+    <section className="an-heading" aria-label="Resumo da análise">
+      <div><p className="an-company">{auth.user?.company?.name || 'Sua empresa'}</p><h2>Análise de jornadas</h2><p>Confira ocorrências e acompanhe o banco de horas da equipe.</p><div className="an-period"><CalendarDays size={14} />{validDates ? `${compactDate(startDate)} a ${compactDate(endDate)} de ${endDate.slice(0, 4)}` : 'Selecione um período'}<span>·</span>{dataReady ? `${rows.length} colaboradores` : 'Aguardando dados'}</div></div>
+      <div className="an-summary"><span>Saldo líquido do período</span><strong className={totals.balance < 0 ? 'an-text-red' : 'an-text-teal'}>{dataReady ? signedMinutes(totals.balance) : '—'}</strong><div><span>Créditos <b>{dataReady ? formatMinutes(totals.credit) : '—'}</b></span><span>Débitos <b>{dataReady ? formatMinutes(totals.debt) : '—'}</b></span></div></div>
+    </section>
 
-      <section className="surface-panel p-4 md:p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><Filter className="h-4 w-4 text-[#026666]" /><h2 className="font-semibold text-[#191717]">Filtros da análise</h2></div><div className="flex flex-wrap gap-2"><button type="button" className="btn-ghost" onClick={() => applyPreset('month')}>Este mês</button><button type="button" className="btn-ghost" onClick={() => applyPreset('30')}>Últimos 30 dias</button><button type="button" className="btn-ghost" onClick={() => applyPreset('90')}>Últimos 90 dias</button><button type="button" className="btn-ghost" onClick={resetFilters}><RotateCcw className="h-4 w-4" /> Limpar</button></div></div>
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-7">
-          <label className="text-xs font-semibold text-[#514d4d]"><span className="mb-1.5 block">Data inicial</span><input type="date" className="input-field w-full" value={startDate} onChange={(event) => setStartDate(event.target.value)} /></label>
-          <label className="text-xs font-semibold text-[#514d4d]"><span className="mb-1.5 block">Data final</span><input type="date" className="input-field w-full" value={endDate} onChange={(event) => setEndDate(event.target.value)} /></label>
-          <label className="text-xs font-semibold text-[#514d4d]"><span className="mb-1.5 block">Setor</span><select className="input-field w-full" value={departmentId} onChange={(event) => { setDepartmentId(event.target.value); setUserId(''); }}><option value="">Todos os setores</option>{departments.data?.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label>
-          <label className="text-xs font-semibold text-[#514d4d]"><span className="mb-1.5 block">Colaborador</span><select className="input-field w-full" value={userId} onChange={(event) => setUserId(event.target.value)}><option value="">Todos</option>{availableUsers.map((user) => <option key={user.userId} value={user.userId}>{user.name}</option>)}</select></label>
-          <label className="text-xs font-semibold text-[#514d4d]"><span className="mb-1.5 block">Situação</span><select className="input-field w-full" value={status} onChange={(event) => setStatus(event.target.value as BalanceStatus)}><option value="all">Todos os saldos</option><option value="positive">Somente positivos</option><option value="negative">Somente negativos</option><option value="neutral">Saldo zerado</option></select></label>
-          <label className="text-xs font-semibold text-[#514d4d]"><span className="mb-1.5 block">Ordenar</span><select className="input-field w-full" value={sort} onChange={(event) => setSort(event.target.value as SortMode)}><option value="balance_desc">Maior saldo</option><option value="balance_asc">Maior débito</option><option value="worked_desc">Mais horas trabalhadas</option><option value="name">Nome</option></select></label>
-          <label className="text-xs font-semibold text-[#514d4d]"><span className="mb-1.5 block">Busca rápida</span><span className="relative block"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8b8686]" /><input className="input-field w-full pl-9" placeholder="Nome ou setor" value={search} onChange={(event) => setSearch(event.target.value)} /></span></label>
-        </div>
-        {startDate > endDate && <div className="mt-3 rounded-xl border border-[#f0dede] bg-[#fbf1f1] px-4 py-3 text-sm text-[#b43737]">A data inicial deve ser anterior ou igual à data final.</div>}
-      </section>
+    <section className="an-filters" aria-label="Filtros da análise">
+      <div className="an-filter-main"><div className="an-presets" aria-label="Períodos rápidos">{([['month', 'Este mês'], ['30', '30 dias'], ['90', '90 dias']] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={endDate === today && startDate === analyticsRangeStart(value, today)} onClick={() => preset(value)}>{label}</button>)}</div><label className="an-date"><span>De</span><input type="date" aria-label="Data inicial" value={startDate} onChange={event => { setStartDate(event.target.value); setSelection(null); }} /></label><label className="an-date"><span>Até</span><input type="date" aria-label="Data final" value={endDate} onChange={event => { setEndDate(event.target.value); setSelection(null); }} /></label><span className="an-filter-separator" /><label className="an-sector-select"><Building2 size={15} /><select aria-label="Setor" value={departmentId} onChange={event => { setDepartmentId(event.target.value); setUserId(''); setSelection(null); }}><option value="">Todos os setores</option>{departments.data?.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label><button type="button" className={`an-button an-filter-toggle ${moreFilters || userId || status !== 'all' ? 'is-active' : ''}`} onClick={() => setMoreFilters(!moreFilters)} aria-expanded={moreFilters} aria-controls="an-more-filters"><Filter size={14} />Filtros{(userId || status !== 'all') && <i />}</button><button type="button" className="an-icon-button" aria-label="Limpar filtros" title="Limpar filtros" onClick={reset}><RotateCcw size={16} /></button></div>
+      {moreFilters && <div className="an-filter-more" id="an-more-filters"><label>Colaborador<select value={userId} onChange={event => { setUserId(event.target.value); setSelection(null); }}><option value="">Todos os colaboradores</option>{[...baseRows].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')).map(row => <option key={row.userId} value={row.userId}>{row.name}</option>)}</select></label><label>Situação<select value={status} onChange={event => setStatus(event.target.value as Status)}><option value="all">Todos os saldos</option><option value="attention">Com ocorrências para conferir</option><option value="negative">Saldo negativo</option><option value="positive">Saldo positivo</option><option value="neutral">Saldo zerado</option></select></label><label>Ordenar por<select value={sort} onChange={event => setSort(event.target.value as Sort)}><option value="attention">Mais ocorrências</option><option value="balance_asc">Maior débito</option><option value="balance_desc">Maior crédito</option><option value="name">Nome</option></select></label></div>}
+      {!validDates && <div className="an-message is-error" role="alert">Informe datas válidas. A data inicial deve ser anterior ou igual à final.</div>}
+    </section>
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="metric-card"><div className="flex items-center justify-between"><div className="metric-label">Crédito acumulado</div><ArrowUpRight className="h-5 w-5 text-[#026666]" /></div><div className="metric-value text-[#026666]">{formatMinutes(rows.reduce((sum, row) => sum + Math.max(row.bankHours.balanceMinutesTotal, 0), 0))}</div><div className="mt-1 text-xs text-[#6e6a6a]">{totals.positive} pessoa(s) com saldo positivo.</div></div>
-        <div className="metric-card"><div className="flex items-center justify-between"><div className="metric-label">Débito acumulado</div><ArrowDownRight className="h-5 w-5 text-[#b43737]" /></div><div className="metric-value text-[#b43737]">{formatMinutes(Math.abs(rows.reduce((sum, row) => sum + Math.min(row.bankHours.balanceMinutesTotal, 0), 0)))}</div><div className="mt-1 text-xs text-[#6e6a6a]">{totals.negative} pessoa(s) devendo horas.</div></div>
-        <div className="metric-card"><div className="flex items-center justify-between"><div className="metric-label">Horas trabalhadas</div><Activity className="h-5 w-5 text-[#026666]" /></div><div className="metric-value">{formatMinutes(totals.worked)}</div><div className="mt-1 text-xs text-[#6e6a6a]">Carga prevista: {formatMinutes(totals.expected)}.</div></div>
-        <div className="metric-card"><div className="flex items-center justify-between"><div className="metric-label">Pessoas analisadas</div><Users className="h-5 w-5 text-[#191717]" /></div><div className="metric-value">{rows.length}</div><div className="mt-1 text-xs text-[#6e6a6a]">{totals.neutral} com saldo exatamente zerado.</div></div>
-      </section>
-
-      <section id="team-health" className="surface-panel overflow-hidden scroll-mt-6">
-        <div className="flex flex-col gap-4 border-b border-[#ebe8e8] bg-gradient-to-r from-[#edf8f8] to-white p-5 md:flex-row md:items-end md:justify-between md:p-6">
-          <div>
-            <div className="section-kicker">🏥 Saúde da equipe</div>
-            <h2 className="section-title mt-1">Mapa de Ritmo</h2>
-            <p className="section-note mt-1">Cada quadrado é um dia. Clique para entender exatamente o que aconteceu.</p>
-          </div>
-          <div className="flex flex-wrap gap-x-3 gap-y-2 text-[10px] font-semibold text-[#6e6a6a]">
-            {[
-              ['#075f55', 'Excelente'], ['#4da58e', 'Dentro do esperado'], ['#e3b64f', 'Atenção'], ['#c44b4b', 'Crítico'], ['#3f82b5', 'Trabalho externo'], ['#816da8', 'Ausência autorizada'], ['#dedbdb', 'Sem jornada'],
-            ].map(([color, label]) => <span key={label} className="flex items-center gap-1.5"><i className="h-3 w-3 rounded-[4px]" style={{ backgroundColor: color }} />{label}</span>)}
-          </div>
-        </div>
-        <div className="p-4 md:p-5">
-          {attendance.isLoading || summary.isLoading ? <div className="flex h-56 items-center justify-center text-sm text-[#6e6a6a]">Montando o mapa de ritmo...</div> : <TeamRhythmHeatmap rows={rows} occurrences={occurrences} selectedUserId={selectedRow?.userId ?? null} selectedDate={selectedDate} onSelect={(selectedId, date) => { setSelectedUserId(selectedId); setSelectedDate(date); }} />}
-        </div>
-        {selectedRow && selectedDay && selectedDate && (
-          <div className="border-t border-[#ebe8e8] bg-[#faf9f9] p-4 md:px-6">
-            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-              <div>
-                <div className="text-sm font-semibold text-[#191717]">{selectedRow.name} · {new Date(`${selectedDate}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' })}</div>
-                <div className="mt-1 text-xs text-[#6e6a6a]">
-                  {getRhythmCell(selectedDay, selectedOccurrence).label} · Trabalhado {formatMinutes(selectedDay.workedMinutes)} · Previsto {formatMinutes(selectedDay.expectedMinutes ?? 0)} · Saldo {signedMinutes(selectedDay.balanceMinutes)}
-                </div>
-                {selectedOccurrence && <div className="mt-1 text-xs text-[#6e6a6a]">{requestTypeLabel(selectedOccurrence.requestType)} · {requestStatusLabel(selectedOccurrence.status)}{selectedOccurrence.reason ? ` · Motivo: ${selectedOccurrence.reason}` : ''}</div>}
-              </div>
-              <a href="#people" className="btn-secondary shrink-0">Abrir análise individual</a>
-            </div>
-          </div>
-        )}
-      </section>
-
-      <section id="trends" className="grid scroll-mt-6 gap-5 xl:grid-cols-[1fr_1fr_0.9fr]">
-        <div className="surface-panel p-5">
-          <div className="flex items-center justify-between"><div><div className="section-kicker">📈 Tendências</div><h3 className="mt-1 font-semibold text-[#191717]">Quem está melhorando</h3></div><TrendingUp className="h-6 w-6 text-[#026666]" /></div>
-          <p className="mt-2 text-xs leading-5 text-[#6e6a6a]">Compara a média diária da primeira e da segunda metade do período.</p>
-          <div className="mt-4 space-y-2">{improving.slice(0, 5).map((item) => <button type="button" key={item.row.userId} onClick={() => setSelectedUserId(item.row.userId)} className="flex w-full items-center justify-between rounded-xl border border-[#dceaea] bg-[#f8fcfc] px-3 py-2.5 text-left"><span className="truncate text-sm font-medium">{item.row.name}</span><strong className="ml-3 shrink-0 text-xs text-[#026666]">+{formatMinutes(Math.round(item.change))}/dia</strong></button>)}{!improving.length && <div className="rounded-xl bg-[#f6f4f4] p-3 text-sm text-[#8b8686]">Nenhuma melhora relevante detectada.</div>}</div>
-        </div>
-        <div className="surface-panel p-5">
-          <div className="flex items-center justify-between"><div><div className="section-kicker">⚠ Sinal de atenção</div><h3 className="mt-1 font-semibold text-[#191717]">Quem está piorando</h3></div><TrendingDown className="h-6 w-6 text-[#b43737]" /></div>
-          <p className="mt-2 text-xs leading-5 text-[#6e6a6a]">Mostra quedas médias superiores a 15 minutos por dia.</p>
-          <div className="mt-4 space-y-2">{worsening.slice(0, 5).map((item) => <button type="button" key={item.row.userId} onClick={() => setSelectedUserId(item.row.userId)} className="flex w-full items-center justify-between rounded-xl border border-[#f0dede] bg-[#fffafa] px-3 py-2.5 text-left"><span className="truncate text-sm font-medium">{item.row.name}</span><strong className="ml-3 shrink-0 text-xs text-[#b43737]">{signedMinutes(Math.round(item.change))}/dia</strong></button>)}{!worsening.length && <div className="rounded-xl bg-[#f6f4f4] p-3 text-sm text-[#8b8686]">Nenhuma piora relevante detectada.</div>}</div>
-        </div>
-        <div className="surface-panel p-5">
-          <div className="section-kicker">🏢 Departamentos</div><h3 className="mt-1 font-semibold text-[#191717]">Índice de saúde</h3><p className="mt-2 text-xs leading-5 text-[#6e6a6a]">Considera apenas dias com jornada; folgas e ausências autorizadas não reduzem a nota.</p>
-          <div className="mt-4 space-y-3">{departmentHealth.slice(0, 6).map((department) => <div key={department.name}><div className="mb-1 flex justify-between gap-3 text-xs"><span className="truncate font-semibold text-[#393636]">{department.name}</span><span className={`font-bold ${department.score < 60 ? 'text-[#b43737]' : department.score < 80 ? 'text-[#a66b00]' : 'text-[#026666]'}`}>{department.score}%</span></div><div className="h-2 overflow-hidden rounded-full bg-[#ebe8e8]"><div className={`h-full rounded-full ${department.score < 60 ? 'bg-[#b43737]' : department.score < 80 ? 'bg-[#e3b64f]' : 'bg-[#026666]'}`} style={{ width: `${department.score}%` }} /></div><div className="mt-1 text-[9px] text-[#8b8686]">{department.people} pessoa(s)</div></div>)}</div>
-        </div>
-      </section>
-
-      <section id="bank-hours" className="surface-panel scroll-mt-6 overflow-hidden">
-        <div className="flex flex-col gap-4 border-b border-[#ebe8e8] p-5 md:flex-row md:items-end md:justify-between"><div><div className="section-kicker">Gráfico divergente</div><h2 className="section-title mt-1">Saldo por colaborador</h2><p className="section-note mt-1">Passe o mouse para consultar valores e clique em uma barra para abrir os detalhes.</p></div><div className="flex flex-wrap items-center gap-2"><div className="flex rounded-xl border border-[#d9d7d7] bg-[#f6f4f4] p-1">{([['balance', 'Saldo líquido'], ['overtime', 'Horas extras'], ['deficit', 'Déficit']] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setMode(value)} className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${mode === value ? 'bg-white text-[#026666] shadow-sm' : 'text-[#6e6a6a] hover:text-[#191717]'}`}>{label}</button>)}</div><button type="button" className="btn-secondary" onClick={downloadCsv} disabled={!rows.length}><Download className="h-4 w-4" /> Exportar CSV</button></div></div>
-        {attendance.isLoading ? <div className="flex h-[470px] items-center justify-center text-sm text-[#6e6a6a]">Calculando os saldos da equipe...</div> : attendance.isError ? <div className="flex h-[470px] items-center justify-center text-sm text-[#b43737]">Não foi possível carregar a análise.</div> : <DivergingBalanceChart rows={rows} mode={mode} selectedUserId={selectedRow?.userId ?? null} onSelect={setSelectedUserId} />}
-      </section>
-
-      <section id="people" className="grid scroll-mt-6 gap-5 xl:grid-cols-[1.25fr_0.75fr]">
-        <div className="surface-panel p-5 md:p-6">
-          {selectedRow ? <><div className="flex flex-col gap-3 border-b border-[#ebe8e8] pb-4 sm:flex-row sm:items-start sm:justify-between"><div><div className="section-kicker">Detalhamento interativo</div><h3 className="mt-1 text-xl font-semibold text-[#191717]">{selectedRow.name}</h3><p className="mt-1 text-sm text-[#6e6a6a]">{selectedRow.departmentName || 'Sem setor'} · {selectedRow.managerName || 'Sem líder informado'}</p></div><span className={`w-fit rounded-full px-3 py-1.5 text-xs font-bold ${selectedRow.bankHours.balanceMinutesTotal < 0 ? 'bg-[#fbebeb] text-[#b43737]' : 'bg-[#e7f5f3] text-[#026666]'}`}>{signedMinutes(selectedRow.bankHours.balanceMinutesTotal)}</span></div><div className="mt-5"><CollaboratorTrend row={selectedRow} /></div><div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><div className="insight-card"><div className="metric-label">Trabalhadas</div><div className="mt-2 font-bold">{formatMinutes(selectedRow.bankHours.workedMinutesTotal)}</div></div><div className="insight-card"><div className="metric-label">Previstas</div><div className="mt-2 font-bold">{formatMinutes(selectedRow.bankHours.expectedMinutesTotal)}</div></div><div className="insight-card"><div className="metric-label">Dias completos</div><div className="mt-2 font-bold">{selectedRow.bankHours.completeDays}</div></div><div className="insight-card"><div className="metric-label">Faltas</div><div className="mt-2 font-bold text-[#b43737]">{selectedRow.bankHours.absenceDays}</div></div></div></> : <div className="flex min-h-72 flex-col items-center justify-center text-center"><CalendarRange className="h-10 w-10 text-[#aaa5a5]" /><h3 className="mt-3 font-semibold text-[#191717]">Selecione uma barra</h3><p className="mt-1 max-w-sm text-sm text-[#6e6a6a]">O histórico acumulado e os indicadores individuais aparecerão aqui.</p></div>}
-        </div>
-
-        <div className="surface-panel p-5 md:p-6">
-          <div className="section-kicker">Extremos do período</div><h3 className="mt-1 text-xl font-semibold text-[#191717]">Quem pede atenção</h3><p className="mt-1 text-sm text-[#6e6a6a]">Os maiores créditos e débitos dentro dos filtros atuais.</p>
-          <div className="mt-5 grid gap-5 sm:grid-cols-2 xl:grid-cols-1">
-            <div><div className="mb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-[#026666]">Maiores créditos</div><div className="space-y-2">{positiveRanking.map((row, index) => <button type="button" key={row.userId} onClick={() => setSelectedUserId(row.userId)} className="flex w-full items-center justify-between rounded-xl border border-[#e4eeee] bg-[#f8fcfc] px-3 py-2.5 text-left hover:border-[#bcdede]"><span className="truncate text-sm"><strong className="mr-2 text-[#8b8686]">{index + 1}</strong>{row.name}</span><strong className="ml-3 shrink-0 text-sm text-[#026666]">{signedMinutes(row.bankHours.balanceMinutesTotal)}</strong></button>)}{!positiveRanking.length && <div className="text-sm text-[#8b8686]">Nenhum saldo positivo.</div>}</div></div>
-            <div><div className="mb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-[#b43737]">Maiores débitos</div><div className="space-y-2">{negativeRanking.map((row, index) => <button type="button" key={row.userId} onClick={() => setSelectedUserId(row.userId)} className="flex w-full items-center justify-between rounded-xl border border-[#f0dede] bg-[#fffafa] px-3 py-2.5 text-left hover:border-[#e2bcbc]"><span className="truncate text-sm"><strong className="mr-2 text-[#8b8686]">{index + 1}</strong>{row.name}</span><strong className="ml-3 shrink-0 text-sm text-[#b43737]">{signedMinutes(row.bankHours.balanceMinutesTotal)}</strong></button>)}{!negativeRanking.length && <div className="text-sm text-[#8b8686]">Nenhum saldo negativo.</div>}</div></div>
-          </div>
-        </div>
-      </section>
+    <div className="an-metrics" aria-busy={loading}>
+      <button type="button" onClick={() => { setView('rhythm'); setStatus(status === 'attention' ? 'all' : 'attention'); }} className={`an-metric ${status === 'attention' ? 'is-selected' : ''}`} disabled={!dataReady}><span className="an-metric-top">Pessoas com ocorrências <span className="an-metric-icon is-amber"><CircleAlert size={17} /></span></span><strong>{dataReady ? totals.attention : '—'}<small> / {dataReady ? rows.length : '—'}</small></strong><span>Faltas, marcações incompletas ou pendências <ArrowRight size={13} /></span></button>
+      <div className="an-metric"><span className="an-metric-top">Jornadas completas <span className="an-metric-icon"><CheckCheck size={17} /></span></span><strong>{dataReady && regularity !== null ? `${regularity}%` : '—'}</strong><span>{dataReady && totals.eligible ? `${totals.complete} de ${totals.eligible} dias encerrados com jornada` : 'Sem dias encerrados com jornada'}</span></div>
+      <div className="an-metric"><span className="an-metric-top">Horas trabalhadas <span className="an-metric-icon"><Clock3 size={17} /></span></span><strong>{dataReady ? formatMinutes(totals.worked) : '—'}</strong><span>{dataReady ? `${formatMinutes(totals.expected)} previstas no período` : 'Carregando a jornada da equipe'}</span></div>
+      <button type="button" className={`an-metric ${status === 'negative' ? 'is-selected' : ''}`} onClick={() => { setView('balance'); setStatus(status === 'negative' ? 'all' : 'negative'); setSort('balance_asc'); }} disabled={!dataReady}><span className="an-metric-top">Débito pendente <span className="an-metric-icon is-red"><ArrowDownRight size={17} /></span></span><strong className="an-text-red">{dataReady ? formatMinutes(totals.debt) : '—'}</strong><span>{totals.settled > 0 ? `${formatMinutes(totals.settled)} já quitadas em folha` : 'Soma dos saldos individuais negativos'} <ArrowRight size={13} /></span></button>
     </div>
-  );
+
+    <section className="an-workspace">
+      <div className="an-workspace-toolbar"><div className="an-tabs" role="tablist" aria-label="Visões da análise">{([{ value: 'overview', label: 'Resumo', icon: ChartNoAxesCombined }, { value: 'rhythm', label: 'Jornadas', icon: Grid2X2 }, { value: 'balance', label: 'Banco de horas', icon: BarChart3 }, { value: 'trends', label: 'Tendências', icon: TrendingUp }] as const).map(tab => <button type="button" role="tab" id={`an-tab-${tab.value}`} aria-controls={`an-panel-${tab.value}`} aria-selected={view === tab.value} tabIndex={view === tab.value ? 0 : -1} key={tab.value} onClick={() => setView(tab.value)} onKeyDown={event => { const views: View[] = ['overview', 'rhythm', 'balance', 'trends']; if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? views.length - 1 : (views.indexOf(view) + (event.key === 'ArrowRight' ? 1 : -1) + views.length) % views.length; setView(views[next]); document.getElementById(`an-tab-${views[next]}`)?.focus(); } }}><tab.icon size={16} /><span>{tab.label}</span></button>)}</div><div className="an-workspace-actions"><label className="an-search"><Search size={15} /><input aria-label="Buscar colaborador ou setor" placeholder="Buscar pessoa ou setor" value={search} onChange={event => setSearch(event.target.value)} />{search && <button type="button" aria-label="Limpar busca" onClick={() => setSearch('')}><X size={13} /></button>}</label><button type="button" className="an-icon-button" aria-label="Atualizar análise" title="Atualizar análise" disabled={attendance.isFetching || summary.isFetching || !validDates} onClick={retry}><RefreshCw size={15} className={attendance.isFetching || summary.isFetching ? 'an-spin' : ''} /></button><button type="button" className="an-button" onClick={exportCsv} disabled={!dataReady || !rows.length}><Download size={14} /><span>Exportar</span></button></div></div>
+      <div className="an-view-context"><span><span className="an-status-dot" />{dataReady ? `${rows.length} pessoas` : 'Análise do período'}{departmentId && ` · ${departments.data?.find(item => item.id === Number(departmentId))?.name ?? 'Setor selecionado'}`}{status !== 'all' && <button type="button" className="an-filter-chip" onClick={() => setStatus('all')}>{status === 'negative' ? 'Saldo negativo' : status === 'positive' ? 'Saldo positivo' : status === 'neutral' ? 'Saldo zerado' : 'Com ocorrências'}<X size={11} /></button>}</span><span><Info size={12} /> Selecione um colaborador para ver os detalhes</span></div>
+
+      <div role="tabpanel" id={`an-panel-${view}`} aria-labelledby={`an-tab-${view}`} tabIndex={0}>
+        {!validDates ? <div className="an-empty"><CalendarDays size={28} /><h3>Defina o período da análise</h3><p>Preencha as datas acima para continuar.</p></div> : loading ? <div className="an-loading" role="status"><div className="an-skeleton" /><div className="an-skeleton" /><div className="an-skeleton" /><span>Carregando dados da equipe…</span></div> : failed ? <div className="an-empty" role="alert"><CircleAlert size={28} /><h3>Não foi possível completar a análise</h3><p>Confira sua conexão e tente novamente.</p><button type="button" className="an-button" onClick={retry}><RefreshCw size={14} />Tentar novamente</button></div> : !rows.length ? <div className="an-empty"><Search size={28} /><h3>Nenhuma pessoa nesta visão</h3><p>Experimente outro setor, nome ou situação.</p><button type="button" className="an-button" onClick={reset}>Limpar filtros</button></div> : <>
+          {totals.worked === 0 && totals.eligible > 0 && <div className="an-data-notice"><Info size={16} /><p><strong>Nenhuma hora trabalhada encontrada neste período.</strong> Os débitos refletem as jornadas previstas. Confira as marcações e as ausências antes de interpretar os saldos.</p></div>}
+          {view === 'overview' && <div className="an-overview">
+            <section className="an-card an-evolution-card"><div className="an-card-heading"><div><h2>Evolução do saldo</h2></div><span className="an-light-badge"><Activity size={13} /> Acumulado</span></div><BalanceEvolution rows={rows} today={today} /></section>
+            <section className="an-card an-distribution"><div className="an-card-heading"><div><h2>Situação das jornadas</h2></div></div><div className="an-rhythm-summary"><div className="an-donut" style={{ background: totals.eligible ? `conic-gradient(#117c72 0 ${totals.complete / totals.eligible * 100}%, #d3a14a ${totals.complete / totals.eligible * 100}% ${(totals.complete + totals.incomplete) / totals.eligible * 100}%, #c36868 ${(totals.complete + totals.incomplete) / totals.eligible * 100}% ${(totals.complete + totals.incomplete + totals.missing) / totals.eligible * 100}%, #a5b9c1 0)` : '#e9efed' }}><div><strong>{regularity !== null ? `${regularity}%` : '—'}</strong><span>completas</span></div></div><div className="an-distribution-list">{([['#117c72', 'Completas', totals.complete], ['#d3a14a', 'Incompletas', totals.incomplete], ['#c36868', 'Sem marcação', totals.missing], ['#a5b9c1', 'Outros dias', Math.max(0, totals.eligible - totals.complete - totals.incomplete - totals.missing)]] as const).map(([color, label, count]) => <div key={label}><span><i style={{ background: color }} />{label}</span><strong>{count}</strong></div>)}</div></div><p className="an-footnote">Considera dias encerrados com jornada prevista. Feriados remunerados e ausências autorizadas integrais ficam fora da base. Jornada completa pode ter déficit.</p></section>
+            <section className="an-card an-priorities"><div className="an-card-heading"><div><h2>Ocorrências para conferir</h2></div><span className="an-count-badge">{totals.attention} pessoas</span></div>{priorities.length ? <div className="an-priority-list">{priorities.map((person, index) => <button type="button" key={person.row.userId} onClick={() => openPerson(person.row.userId)}><span className="an-rank">{String(index + 1).padStart(2, '0')}</span><span className="an-person-label"><strong>{person.row.name}</strong><small>{person.row.departmentName || 'Sem setor'}</small></span><span className="an-priority-tags">{person.missing > 0 && <span>{person.missing} sem marcação</span>}{person.incomplete > 0 && <span className="is-amber">{person.incomplete} incompletos</span>}{person.pending > 0 && <span className="is-purple">{person.pending} pendentes</span>}</span><ChevronRight size={15} /></button>)}</div> : <div className="an-positive-empty"><CheckCheck size={26} /><h3>Conferência em dia</h3><p>Nenhuma falta sem marcação, jornada incompleta ou pendência encontrada nesta visão.</p></div>}<div className="an-card-footer"><button type="button" onClick={() => { setView('rhythm'); setStatus('attention'); }}>Ver todas as ocorrências <ArrowRight size={14} /></button>{canReview && totals.pending > 0 && <a href="/dashboard/pending">Abrir pendências <ArrowUpRight size={14} /></a>}</div></section>
+            <section className="an-card an-departments"><div className="an-card-heading"><div><h2>Conferência por setor</h2></div><Building2 size={19} /></div><div className="an-department-list">{sectors.map(sector => <div key={sector.name}><div><strong>{sector.name}</strong><span>{sector.rate !== null ? `${sector.rate}%` : 'Sem base'}</span></div><div className="an-progress-track"><span style={{ width: `${sector.rate ?? 0}%`, background: sector.rate === null ? '#c8d4cf' : sector.rate < 60 ? '#c88a7b' : '#117c72' }} /></div><small>{sector.people} pessoas · {sector.eligible ? `${sector.complete}/${sector.eligible} dias encerrados` : 'Sem dias encerrados com jornada'}</small></div>)}</div></section>
+          </div>}
+
+          {view === 'rhythm' && <AnalyticsJourneyGrid people={filtered} dates={dates} today={today} onSelect={openPerson} />}
+
+          {view === 'trends' && <AnalyticsTrends people={filtered} today={today} startDate={startDate} endDate={endDate} onOpen={openPerson} />}
+
+          {view === 'balance' && <section className="an-balance-panel"><div className="an-panel-heading"><div><h2>Banco de horas por pessoa</h2><p>O saldo considera as quitações em folha registradas no período.</p></div><div className="an-segmented">{([['balance', 'Saldo líquido'], ['overtime', 'Extras'], ['deficit', 'Déficit']] as const).map(([value, label]) => <button type="button" key={value} onClick={() => setMode(value)} aria-pressed={mode === value}>{label}</button>)}</div></div><BalanceBars rows={showAll ? rows : rows.slice(0, 12)} mode={mode} onSelect={openPerson} />{rows.length > 12 && <div className="an-show-more"><button type="button" className="an-button" onClick={() => setShowAll(!showAll)}>{showAll ? 'Mostrar menos' : `Ver todas as ${rows.length} pessoas`} <Users size={14} /></button></div>}<div className="an-balance-totals"><span><ArrowUpRight size={16} />Créditos <strong>{formatMinutes(totals.credit)}</strong></span><span><ArrowDownRight size={16} />Débitos <strong>{formatMinutes(totals.debt)}</strong></span><span><CheckCheck size={16} />Quitado em folha <strong>{formatMinutes(totals.settled)}</strong></span></div></section>}
+        </>}
+      </div>
+      <footer className="an-workspace-footer"><span><Info size={13} /> Os indicadores refletem o período e os filtros selecionados.</span><span>N3xTime <i /> Análises</span></footer>
+    </section>
+    {selected && selection && <AnalyticsDrawer key={`${companyId}:${selected.row.userId}`} person={selected} date={selection.date} today={today} occurrences={occurrences} startDate={startDate} endDate={endDate} onDate={date => setSelection({ userId: selected.row.userId, date })} onClose={() => setSelection(null)} />}
+  </div>;
 }

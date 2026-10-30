@@ -1,0 +1,74 @@
+.hr-overview {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  padding-bottom: 16px;
+  color: #27313c;
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.hr-overview > *, .hr-overview section { min-width: 0; }
+.hr-overview .surface-panel { border-color: #e2e6e9; border-radius: 8px; background: #fff; box-shadow: none; }
+.hr-overview :is(a, button):focus-visible { outline: 2px solid #026666; outline-offset: 3px; }
+.hr-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 24px; padding: 4px 0 6px; }
+.hr-greeting { color: #626e7a; font-size: 13px; }
+.hr-heading h1 { margin: 4px 0 6px; font-size: 26px; line-height: 1.3; letter-spacing: -.035em; font-weight: 600; }
+.hr-heading-description { color: #626e7a; font-size: 13px; }
+.hr-date { margin-top: 10px; font-size: 12px; color: #626e7a; }
+.hr-attention { padding-left: 24px; border-left: 1px solid #e2e6e9; }
+.hr-attention > span { font-size: 13px; color: #626e7a; }
+.hr-attention > div { display: flex; align-items: baseline; gap: 9px; margin: 3px 0 6px; }
+.hr-attention strong { font-size: 28px; line-height: 1.3; font-weight: 600; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+.hr-attention > div > span { font-size: 12px; color: #626e7a; }
+.hr-attention p { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #626e7a; }
+.hr-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; }
+.hr-metrics > div { min-width: 0; padding: 16px 20px; border-right: 1px solid #e2e6e9; }
+.hr-metrics > div:last-child { border-right: 0; }
+.hr-metrics > div > span { font-size: 13px; font-weight: 500; color: #626e7a; }
+.hr-metrics strong { display: block; margin-top: 5px; font-size: 26px; line-height: 1.3; font-weight: 600; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+.hr-metrics p { margin-top: 5px; font-size: 12px; color: #626e7a; }
+.hr-quick-actions strong { display: block; font-size: 13px; font-weight: 500; color: #27313c; }
+.hr-quick-actions small { display: block; margin-top: 3px; font-size: 12px; color: #626e7a; }
+.hr-quick-actions a:hover { background: #f7faf9; }
+.hr-overview h2 { font-size: 15px; line-height: 1.5; letter-spacing: -.015em; font-weight: 600; color: #27313c; }
+.hr-card-description { margin-top: 4px; font-size: 12px; line-height: 1.6; color: #626e7a; }
+.hr-section-heading { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; margin-bottom: 14px; }
+.hr-section-heading h2 { font-size: 17px; }
+.hr-section-heading p { margin-top: 4px; font-size: 12px; color: #626e7a; }
+.hr-section-heading > span { font-size: 12px; color: #626e7a; }
+.hr-radar-card { min-height: 220px; }
+.hr-radar-count { flex-shrink: 0; font-size: 22px; line-height: 1.4; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hr-radar-person { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.hr-avatar { font-size: 11px; font-weight: 600; }
+.hr-person-name { font-size: 13px; font-weight: 500; color: #27313c; line-height: 1.5; overflow-wrap: anywhere; }
+.hr-person-detail { margin-top: 3px; font-size: 12px; line-height: 1.6; color: #626e7a; overflow-wrap: anywhere; }
+.hr-person-badge { max-width: 110px; font-size: 11px; line-height: 1.5; text-align: center; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.hr-record-total { font-size: 12px; color: #626e7a; font-variant-numeric: tabular-nums; }
+.hr-department-name { min-width: 0; font-size: 13px; font-weight: 600; color: #414d59; overflow-wrap: anywhere; }
+.hr-department-count { font-size: 12px; color: #626e7a; }
+.hr-record-chip { max-width: 100%; flex-wrap: wrap; font-size: 12px; line-height: 1.4; }
+.hr-record-chip strong { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 900px) {
+  .hr-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hr-metrics > div:nth-child(2) { border-right: 0; }
+  .hr-metrics > div:nth-child(-n+2) { border-bottom: 1px solid #e2e6e9; }
+}
+
+@media (max-width: 640px) {
+  .hr-overview { gap: 16px; }
+  .hr-heading { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .hr-heading h1 { font-size: 24px; }
+  .hr-attention { border-left: 0; border-top: 1px solid #e2e6e9; padding: 13px 0 0; }
+  .hr-attention > div { display: inline-flex; margin: 0 0 0 12px; }
+  .hr-attention strong { font-size: 24px; }
+  .hr-attention p { margin-top: 5px; }
+  .hr-metrics > div { padding: 14px 16px; }
+  .hr-metrics strong { font-size: 24px; }
+  .hr-section-heading > span { display: none; }
+  .hr-radar-card { min-height: 180px; }
+  .hr-radar-person { grid-template-columns: 32px minmax(0, 1fr); gap: 6px 10px; }
+  .hr-person-badge { grid-column: 2; justify-self: start; max-width: 100%; }
+}

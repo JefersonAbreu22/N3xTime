@@ -1,10 +1,11 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Check } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { Check, X } from 'lucide-react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../../stores/authStore';
 import { usersApi } from '../../../services/usersApi';
 import { departmentsApi } from '../../../services/departmentsApi';
+import { remoteWorkApi, type RemoteWorkDetailMode } from '../../../services/remoteWorkApi';
 
 const _weekDayOptions = [
   { label: 'Dom', value: 0 },
@@ -49,6 +50,7 @@ interface UserFormProps {
     custom_workload?: Record<number, number> | null;
   };
   remote_clock_in_enabled?: boolean;
+  remote_work_detail_mode?: RemoteWorkDetailMode;
   remote_clock_in_justification?: string | null;
   hire_date?: string;
   requires_time_tracking?: boolean;
@@ -56,6 +58,8 @@ interface UserFormProps {
 
 export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?: UserFormProps; onClose: () => void; onSuccess: () => void }) {
   const auth = useAuthStore();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialogRef.current?.showModal(); }, []);
   const [userForm, setUserForm] = useState({
     name: user?.name || '',
     cpf: user?.cpf || '',
@@ -82,6 +86,7 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
       return cw;
     })(),
     remote_clock_in_enabled: user?.remote_clock_in_enabled ?? false,
+    remote_work_detail_mode: user?.remote_work_detail_mode ?? 'inherit' as RemoteWorkDetailMode,
     remote_clock_in_justification: user?.remote_clock_in_justification || '',
     hire_date: user?.hire_date || '',
     requires_time_tracking: user?.requires_time_tracking ?? true,
@@ -115,6 +120,7 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
           return cw;
         })(),
         remote_clock_in_enabled: user.remote_clock_in_enabled ?? false,
+        remote_work_detail_mode: user.remote_work_detail_mode ?? 'inherit',
         remote_clock_in_justification: user.remote_clock_in_justification || '',
         hire_date: user.hire_date || '',
         requires_time_tracking: user.requires_time_tracking ?? true,
@@ -122,6 +128,7 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
     }
   }, [user]);
 
+  const remotePolicy = useQuery({ queryKey: ['remote-work', auth.user?.company.id, 'policy'], queryFn: remoteWorkApi.policy, enabled: Boolean(auth.token && userForm.remote_clock_in_enabled) });
   const depts = useQuery({
     queryKey: ['departments'],
     queryFn: async () => {
@@ -168,6 +175,7 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
         status: userForm.status,
         requires_time_tracking: userForm.requires_time_tracking,
         remote_clock_in_enabled: userForm.requires_time_tracking && Boolean(userForm.remote_clock_in_enabled),
+        remote_work_detail_mode: userForm.remote_work_detail_mode,
         remote_clock_in_justification: userForm.requires_time_tracking && userForm.remote_clock_in_enabled ? userForm.remote_clock_in_justification : null,
         hire_date: userForm.hire_date || null,
       };
@@ -214,21 +222,21 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
   });
 
   return (
-    <div className="modal-shell">
-      <div className="modal-card max-h-[92vh] max-w-3xl overflow-y-auto">
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#ece8e8] bg-[#fcfbfb]/95 px-6 py-5 backdrop-blur-sm">
+    <dialog ref={dialogRef} aria-labelledby="employee-form-title" onClose={onClose} onCancel={event => { if (saveUser.isPending) event.preventDefault(); }} className="employee-dialog m-auto w-[calc(100%-2rem)] max-w-3xl rounded-xl border border-[#dfe3e6] bg-white p-0 shadow-xl backdrop:bg-black/50">
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#e2e5e7] px-5 py-4">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-[0.18em] text-[#026666]">Cadastro operacional</div>
-            <h3 className="mt-2 text-2xl font-semibold tracking-[-0.04em] text-[#191717]">{user ? 'Editar usuário' : 'Novo usuário'}</h3>
+            <h2 id="employee-form-title" className="text-lg font-semibold tracking-tight text-[#20262d]">{user ? 'Editar colaborador' : 'Novo colaborador'}</h2>
+            <p className="mt-1 text-xs text-[#6b7280]">{user?.name || 'Dados pessoais, jornada e acesso ao sistema'}</p>
           </div>
-          <button onClick={onClose} className="btn-ghost">✕</button>
+          <button onClick={onClose} disabled={saveUser.isPending} aria-label="Fechar cadastro" className="btn-ghost"><X size={18} /></button>
         </div>
 
-        <div className="space-y-7 p-6">
+        <div className="employee-dialog-content min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5">
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             <div className="space-y-1.5">
-              <label className="field-label">Nome completo</label>
-              <input className="field-input" placeholder="Ex: João da Silva" value={userForm.name} onChange={(e) => setUserForm((state) => ({ ...state, name: e.target.value }))} />
+              <label htmlFor="employee-name" className="field-label">Nome completo</label>
+              <input id="employee-name" className="field-input" placeholder="Ex: João da Silva" value={userForm.name} onChange={(e) => setUserForm((state) => ({ ...state, name: e.target.value }))} />
             </div>
 
             {!user && (
@@ -239,8 +247,8 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
             )}
 
             <div className="space-y-1.5">
-              <label className="field-label">E-mail corporativo</label>
-              <input className="field-input" placeholder="joao@empresa.com" value={userForm.email} onChange={(e) => setUserForm((state) => ({ ...state, email: e.target.value }))} />
+              <label htmlFor="employee-email" className="field-label">E-mail corporativo</label>
+              <input id="employee-email" className="field-input" placeholder="joao@empresa.com" value={userForm.email} onChange={(e) => setUserForm((state) => ({ ...state, email: e.target.value }))} />
             </div>
 
             <div className="space-y-1.5">
@@ -454,7 +462,8 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
                 Permitir marcação de ponto via GPS / Web
               </label>
               {userForm.remote_clock_in_enabled && (
-                <div className="pl-6 space-y-1.5">
+                <div className="pl-6 space-y-4">
+                  <div className="space-y-1.5">
                   <label className="field-label">Justificativa da Liberação (Obrigatório)</label>
                   <input 
                     className="field-input" 
@@ -462,14 +471,26 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
                     value={userForm.remote_clock_in_justification} 
                     onChange={(e) => setUserForm(s => ({ ...s, remote_clock_in_justification: e.target.value }))} 
                   />
+                  </div>
+                  <div className="rounded-xl border border-[#cfe3d7] bg-[#f3faf6] p-4">
+                    <label className="field-label" htmlFor="remote-work-detail-mode">Detalhamento do trabalho remoto</label>
+                    <select id="remote-work-detail-mode" className="field-input mt-2" value={userForm.remote_work_detail_mode} onChange={event => setUserForm(state => ({ ...state, remote_work_detail_mode: event.target.value as RemoteWorkDetailMode }))}>
+                      <option value="inherit">Seguir regra da empresa</option>
+                      <option value="required">Exigir detalhamento</option>
+                      <option value="exempt">Dispensar detalhamento</option>
+                    </select>
+                    <p className="mt-2 text-xs leading-6 text-[#63816d]">{userForm.remote_work_detail_mode === 'exempt' ? 'Este colaborador registra o ponto remoto sem planejamento, confirmações ou entregas nas novas jornadas.' : userForm.remote_work_detail_mode === 'required' ? 'Este colaborador deverá informar planejamento, confirmações e entregas quando o acompanhamento estiver ativo na empresa.' : remotePolicy.data ? `Padrão atual: ${remotePolicy.data.default_details_required ? 'exigir' : 'dispensar'} detalhamento. A regra da empresa será aplicada automaticamente.` : 'Utiliza o padrão definido em Jornada remota → Regras da empresa.'}</p>
+                    {remotePolicy.data && !remotePolicy.data.enabled && <p className="mt-2 text-xs text-[#a4834e]">O acompanhamento está desativado na empresa. Ative-o em Jornada remota para começar a usar estas regras.</p>}
+                    <p className="mt-2 text-[11px] text-[#82998a]">Alterações valem para novas jornadas. O histórico e as regras das jornadas já abertas são preservados.</p>
+                  </div>
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        <div className="sticky bottom-0 flex justify-end gap-3 border-t border-[#ece8e8] bg-[#fcfbfb]/95 px-6 py-4 backdrop-blur-sm">
-          <button onClick={onClose} className="btn-secondary">
+        <div className="flex shrink-0 justify-end gap-3 border-t border-[#e2e5e7] bg-[#fafbfc] px-5 py-3">
+          <button onClick={onClose} disabled={saveUser.isPending} className="btn-secondary">
             Cancelar
           </button>
           <button onClick={() => saveUser.mutate()} disabled={saveUser.isPending || !canSaveUser} className="btn-primary">
@@ -477,6 +498,6 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

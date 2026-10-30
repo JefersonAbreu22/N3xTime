@@ -6,6 +6,7 @@ import {
   ClipboardList,
   Clock3,
   FileText,
+  Home,
   LayoutDashboard,
   MailWarning,
   Send,
@@ -47,6 +48,7 @@ export const getDashboardNavSections = (role: DashboardRole, isPlatformAdmin = f
           { name: 'Visão Geral', path: '/dashboard', icon: LayoutDashboard },
           ...(requiresTimeTracking ? [
             { name: 'Meu Ponto', path: '/dashboard/my-point', icon: Clock3 },
+            { name: 'Jornada remota', path: '/dashboard/remote-work', icon: Home },
             { name: 'Solicitações', path: '/dashboard/requests', icon: FileText },
           ] : []),
         ],
@@ -66,6 +68,7 @@ export const getDashboardNavSections = (role: DashboardRole, isPlatformAdmin = f
           ...(canSeeTeam ? [{ name: 'Minha Equipe', path: '/dashboard/team', icon: Users }] : []),
           ...(canApprove ? [{ name: 'Pendências', path: '/dashboard/pending', icon: ClipboardList }] : []),
           ...(canReport ? [{ name: 'Análises', path: '/dashboard/analytics', icon: Activity }, { name: 'Relatórios', path: '/dashboard/reports', icon: BarChart3 }] : []),
+          ...(requiresTimeTracking || permissions.includes('view_time_records') ? [{ name: 'Jornada remota', path: '/dashboard/remote-work', icon: Home }] : []),
         ],
       },
     ];
@@ -78,6 +81,7 @@ export const getDashboardNavSections = (role: DashboardRole, isPlatformAdmin = f
         { name: 'Análises', path: '/dashboard/analytics', icon: Activity },
         { name: 'Dashboard RH', path: '/dashboard', icon: LayoutDashboard },
         { name: 'Colaboradores', path: '/dashboard/team', icon: Users },
+        { name: 'Jornada remota', path: '/dashboard/remote-work', icon: Home },
         { name: 'Pendências', path: '/dashboard/pending', icon: ClipboardList },
         { name: 'Relatórios', path: '/dashboard/reports', icon: BarChart3 },
       ],
@@ -135,6 +139,7 @@ export const getMobileNavItems = (role: DashboardRole, requiresTimeTracking = tr
       { name: 'Visão Geral', shortName: 'Home', path: '/dashboard', icon: LayoutDashboard },
       ...(requiresTimeTracking ? [
         { name: 'Meu Ponto', shortName: 'Ponto', path: '/dashboard/my-point', icon: Clock3 },
+        { name: 'Jornada remota', shortName: 'Remoto', path: '/dashboard/remote-work', icon: Home },
         { name: 'Solicitações', shortName: 'Pedidos', path: '/dashboard/requests', icon: FileText },
       ] : []),
     ];
@@ -166,6 +171,7 @@ export const getDashboardProfileLabel = (role: DashboardRole) => {
 
 export const getCurrentDashboardPageTitle = (pathname: string) => {
   if (pathname.includes('/dashboard/platform')) return 'Painel Super Admin';
+  if (pathname.includes('/remote-work')) return 'Jornada remota';
   if (pathname.includes('/team/restrictions')) return 'Vínculos e afastamentos';
   if (pathname.includes('/my-point') || pathname.includes('/records')) return 'Meu Ponto';
   if (pathname.includes('/requests')) return 'Solicitações';

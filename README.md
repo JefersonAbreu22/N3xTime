@@ -151,6 +151,8 @@ Nunca versione arquivos `.env`, dumps de banco, uploads ou credenciais.
 | `pnpm db:migrate:deploy` | Aplica migrations pendentes. |
 | `pnpm db:migrate:status` | Exibe o estado das migrations. |
 | `pnpm test:multitenancy` | Executa os testes de isolamento entre empresas. |
+| `pnpm test:payroll-absences` | Testa cálculo, autorização e operações de quitação de faltas sem usar o banco. |
+| `pnpm test:payroll-absences:database` | Verifica quitações nas empresas ativas com dados fictícios e reversão obrigatória da transação. |
 | `pnpm preflight` | Valida banco, builds e tipos antes do deploy. |
 
 ## Encoding dos arquivos
@@ -178,6 +180,40 @@ pm2 restart ecosystem.config.cjs --update-env
 
 Antes de migrations, mantenha backup do banco, dos uploads e das configurações. Consulte [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) para o checklist completo e [docs/MULTITENANCY_SCOPE.md](docs/MULTITENANCY_SCOPE.md) para os detalhes de isolamento.
 
+## Quitação de faltas descontadas em folha
+
+Em **Relatórios > Fechamento**, selecione o colaborador e o período da falta. A seção **Quitação de faltas sem justificativa** permite ao administrador registrar as horas efetivamente descontadas, a competência da folha e a referência do desconto. A baixa pode ser parcial, e o histórico permite estorno com motivo.
+
+Apenas faltas integrais sem justificativa, em dias já encerrados, aceitam novos lançamentos. A falta e a carga original permanecem no espelho; o saldo pendente considera as horas quitadas. Fechamentos anteriores preservam os valores registrados na época. As operações são isoladas por empresa, auditadas e protegidas contra repetição da mesma requisição e baixa acima do déficit do dia.
+
+A implantação requer a migration `20261016120000_payroll_absence_settlements`, aplicada com `pnpm db:migrate:deploy` antes de iniciar a nova API. Os testes de banco e concorrência fazem parte de `pnpm test:multitenancy`, que exige permissão para criar e remover um banco terminado em `_test`.
+
+## Análises de ponto
+
+A tela **Análises** oferece panorama do período, mapa diário da equipe e comparação do banco de horas. Os indicadores de jornadas completas usam somente dias encerrados com jornada prevista, excluindo feriados remunerados e ausências autorizadas integrais. Sem dias elegíveis, o setor aparece como “Sem base”. A análise individual abre em um painel lateral e permite ir ao espelho com colaborador e período já selecionados. Execute `pnpm test:analytics` para validar classificação dos dias, quitações, períodos em São Paulo e exportação CSV.
+
+## Jornada remota
+
+Em **Jornada remota > Regras da empresa**, o administrador pode ativar o acompanhamento para novas jornadas iniciadas pelo ponto remoto. Por padrão, o recurso permanece desativado. Novas jornadas têm confirmações sem teto de quantidade, a cada 120 minutos de trabalho por padrão, com janela de resposta de 20 minutos e retenção de 180 dias. Intervalo, prazo e retenção são configuráveis; o campo de máximo por jornada foi removido. A geração é progressiva: horários alcançados e apenas a próxima confirmação, até a saída, com pausa no almoço. Jornadas já abertas preservam seu limite anterior e não recebem cobranças retroativas. A coluna antiga permanece para compatibilidade do histórico, usando zero nas novas jornadas para indicar confirmação contínua; esta mudança não exige migration.
+
+O padrão de detalhamento pode abranger todos os colaboradores com ponto remoto ou apenas os selecionados. Em **Colaboradores > Editar > Ponto Remoto e GPS > Detalhamento do trabalho remoto**, escolha `Seguir regra da empresa`, `Exigir detalhamento` ou `Dispensar detalhamento`. A regra individual não ativa uma empresa desabilitada nem libera ponto remoto. Alterações de exigência preservam jornadas já abertas e não criam acompanhamento retroativo para entradas anteriores à mudança. O cadastro inicial também persiste a liberação de ponto remoto e o modo de detalhamento.
+
+Na entrada, o colaborador pode escrever o planejamento junto da foto e confirmar **Registrar entrada e planejamento**. Também pode registrar somente o ponto e preencher depois. Se o envio do planejamento falhar, a marcação permanece salva, o texto continua no formulário de recuperação e não se solicita outra batida. A tela **Minha jornada** reúne três etapas, indica a próxima pendência e oferece acesso direto ao campo correspondente.
+
+Os lembretes na área de trabalho são autorizados por colaborador, empresa e navegador, com botão para ativar, testar e desativar. Exigem contexto seguro (HTTPS ou localhost) e suporte a Notifications/Service Worker. Funcionam enquanto o N3xTime estiver aberto, inclusive em outra aba ou minimizado; não há Web Push para navegador fechado. O Windows pode silenciar os avisos pelo modo Não Perturbe. As mensagens não expõem textos das atividades. O clique abre a data e a etapa pendente, validando o escopo da sessão atual. A empresa pode desligar os avisos ou definir repetição de 5 a 60 minutos (padrão 10), com limite de 3 envios por pendência e prevenção de duplicação entre abas. O almoço interrompe os lembretes. As preferências de lembretes seguem a configuração atual; as janelas da jornada permanecem preservadas.
+
+A evolução requer também a migration `20261021001000_remote_work_preferences`. A rotina de testes `test:remote-work` inclui herança e exceções individuais, prioridades dos lembretes, cadência, isolamento por usuário/empresa, falhas de envio e clique de notificações. Os testes reais de banco cobrem cadastro/edição, ponto com dispensa, planejamento multipart e recuperação de falhas sem duplicar ponto.
+
+O colaborador preenche o planejamento após a entrada e informa entregas, impedimentos e links de referência ao encerrar. Ambos podem ser preenchidos depois, sem bloquear o ponto. As confirmações aparecem dentro do N3xTime enquanto o sistema estiver aberto. A contagem pausa durante o almoço e dispensa confirmações ainda não alcançadas quando há saída. Uma resposta fora da janela exige contexto, preserva o horário original do servidor e fica identificada para revisão.
+
+Planejamento, confirmações, entregas e esclarecimentos aceitam prints opcionais em PNG, JPG ou WEBP: até 5 imagens por envio, 5 MB por imagem e 30 imagens por jornada. É possível selecionar, arrastar ou colar com Ctrl+V na área de anexos, conferir a prévia e remover antes do envio. A entrada com planejamento também aceita prints; se houver falha no envio das evidências, o ponto permanece registrado e o texto e os arquivos continuam no formulário de recuperação. Nos demais formulários, declaração, histórico e anexos são salvos na mesma transação. Reenvios do mesmo print no mesmo contexto não duplicam arquivos. Respostas que vencem enquanto o colaborador preenche o formulário preservam o rascunho e os anexos para informar o contexto do atraso.
+
+Os prints ficam no banco, vinculados à etapa da jornada e ao histórico do envio. Não são publicados em `/uploads`: a leitura exige autenticação, a empresa correta, retenção vigente e acesso à jornada (próprio colaborador, admin da empresa ou gestor responsável com `Consultar ponto`). A visualização e o download passam por essa autorização; as listagens retornam somente metadados, sem carregar os binários. Os arquivos são eliminados pela mesma retenção da jornada, sem remover o ponto. A implantação requer também a migration `20261021100000_remote_work_attachments`. Os testes reais cobrem upload multipart nas três empresas, conteúdo disfarçado, tamanho/quantidade, duplicação, leitura por perfis autorizados e retenção.
+
+A gestão acessa apenas a empresa autenticada e, para líderes, a equipe abrangida pela permissão `view_time_records`. Solicitar esclarecimento e registrar revisão exigem `approve_requests`. O colaborador pode responder ao pedido; atualizações posteriores recolocam a jornada em conferência e mantêm o histórico. A revisão das evidências não altera marcações, saldo ou descontos, e respostas ausentes não são tratadas como prova de inatividade.
+
+As regras são preservadas por jornada e as evidências são removidas automaticamente após o prazo de retenção definido na abertura; as marcações de ponto permanecem. Os prints são anexados manualmente pelo colaborador; não há captura automática da tela, teclado, aplicativos ou presença contínua. A implantação requer a migration `20261020223000_remote_work_evidence` antes de reiniciar a API. Execute `pnpm test:remote-work` para o cálculo das janelas e `pnpm test:remote-work:database` para a verificação real com autenticação, ponto remoto multipart, permissões, isolamento entre empresas e retenção. O teste de banco usa colaboradores fictícios e reverte todas as alterações ao final.
+
 ## Saúde da aplicação
 
 - `GET /api/health/live`: confirma que o processo da API está ativo;
@@ -185,3 +221,5 @@ Antes de migrations, mantenha backup do banco, dos uploads e das configurações
 - `GET /api/health`: verificação simples de compatibilidade.
 
 O proxy reverso deve considerar a aplicação pronta apenas quando `/api/health/ready` responder com HTTP 200.
+
+Para verificar declarações com PDF, execute `pnpm test:declarations:database` com o banco configurado em `apps/api/.env`. O teste usa autenticação real e envio multipart em todas as empresas ativas, valida lançamento pela gestão, solicitação pelo colaborador, aprovação, leitura do PDF e isolamento entre empresas. Também verifica reversão da gravação quando o recálculo falha e remoção de anexos rejeitados. Os usuários fictícios e lançamentos ficam em uma transação revertida ao final; os anexos de teste são removidos.

@@ -4,6 +4,7 @@ import {
   Briefcase,
   Building2,
   CheckCircle2,
+  ChevronRight,
   Clock3,
   FileCheck2,
   Home,
@@ -21,6 +22,7 @@ import { reportsApi, type HrSummaryResponse } from '../../services/reportsApi';
 import { recordsApi } from '../../services/recordsApi';
 import { formatMinutes, methodLabel, monthStartKey, recordTypeLabel, todayKey } from '../../components/dashboard/dashboardUtils';
 import RemoteClockInModal from '../../components/dashboard/RemoteClockInModal';
+import './hr-overview.css';
 
 type Summary = HrSummaryResponse['data'];
 type StatusPerson = NonNullable<Summary['todayWorkforce']>['statuses'][number];
@@ -67,27 +69,27 @@ function RadarCard({ title, description, people, icon: Icon, tone, emptyText }: 
 }) {
   const styles = radarStyles[tone];
   return (
-    <section className="surface-panel flex min-h-[260px] flex-col overflow-hidden rounded-2xl">
+    <section className="surface-panel hr-radar-card flex min-w-0 flex-col overflow-hidden">
       <div className="flex items-start justify-between gap-4 border-b border-[#e7e4e4] p-4 md:p-5">
         <div className="flex min-w-0 items-start gap-3">
-          <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${styles.icon}`}><Icon className="h-4 w-4" /></span>
+          <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${styles.icon}`}><Icon className="h-4 w-4" /></span>
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[#191717]">{title}</h2>
-            <p className="mt-1 text-[11px] leading-4 text-[#777171]">{description}</p>
+            <p className="hr-card-description">{description}</p>
           </div>
         </div>
-        <span className={`text-2xl font-semibold leading-none ${styles.count}`}>{people.length}</span>
+        <span className={`hr-radar-count ${styles.count}`}>{people.length}</span>
       </div>
       {people.length ? (
         <div className="max-h-[290px] flex-1 divide-y divide-[#ece9e9] overflow-y-auto">
           {people.map((person) => (
-            <div key={person.id} className="flex items-center gap-3 px-4 py-3.5 md:px-5">
-              <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold ${styles.avatar}`}>{initials(person.name)}</span>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-semibold text-[#282525]">{person.name}</div>
-                <div className="mt-0.5 truncate text-[10px] text-[#817b7b]">{person.department}{person.detail ? ` · ${person.detail}` : ''}</div>
+            <div key={person.id} className="hr-radar-person px-4 py-3.5 md:px-5">
+              <span className={`hr-avatar flex h-8 w-8 shrink-0 items-center justify-center rounded-full border ${styles.avatar}`}>{initials(person.name)}</span>
+              <div className="hr-person-copy min-w-0">
+                <div className="hr-person-name">{person.name}</div>
+                <div className="hr-person-detail">{person.department}{person.detail ? ` · ${person.detail}` : ''}</div>
               </div>
-              {person.badge && <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-semibold ${styles.badge}`}>{person.badge}</span>}
+              {person.badge && <span className={`hr-person-badge rounded-md px-2 py-1 font-medium ${styles.badge}`}>{person.badge}</span>}
             </div>
           ))}
         </div>
@@ -126,11 +128,11 @@ function TimeRecordsByDepartment({ departments }: { departments: TodayTimeRecord
         <div className="flex min-w-0 items-center gap-3">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#e7f5f3] text-[#026666]"><Clock3 className="h-4 w-4" /></span>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-baseline gap-x-2"><span className="section-kicker">Batidas de hoje</span><h2 className="text-sm font-semibold text-[#191717]">Horários por setor</h2></div>
-            <p className="mt-0.5 hidden text-[10px] text-[#777171] sm:block">Atualização automática junto com o radar.</p>
+            <h2 className="text-sm font-semibold text-[#191717]">Marcações de hoje</h2>
+            <p className="hr-card-description">Horários organizados por setor.</p>
           </div>
         </div>
-        <div className="text-[10px] font-semibold text-[#6e6a6a]"><span className="text-[#191717]">{collaboratorCount}</span> pessoas <span className="mx-1 text-[#c5c0c0]">·</span> <span className="text-[#026666]">{recordCount}</span> batidas</div>
+        <div className="hr-record-total"><span className="text-[#191717]">{collaboratorCount}</span> pessoas <span className="mx-1 text-[#c5c0c0]">·</span> <span className="text-[#026666]">{recordCount}</span> marcações</div>
       </div>
 
       {departments.length ? (
@@ -138,20 +140,20 @@ function TimeRecordsByDepartment({ departments }: { departments: TodayTimeRecord
           {departments.map((department) => (
             <article key={department.departmentId ?? 'none'} className="border-b border-[#e7e4e4] last:border-b-0">
               <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-[#ece9e9] bg-[#f8fcfc] px-4 py-2 md:px-5">
-                <div className="flex min-w-0 items-center gap-2"><Building2 className="h-3.5 w-3.5 shrink-0 text-[#026666]" /><h3 className="truncate text-[11px] font-semibold text-[#282525]">{department.departmentName}</h3></div>
-                <span className="shrink-0 text-[9px] text-[#777171]">{department.collaborators.length} pessoa(s)</span>
+                <div className="flex min-w-0 items-center gap-2"><Building2 className="h-3.5 w-3.5 shrink-0 text-[#026666]" /><h3 className="hr-department-name">{department.departmentName}</h3></div>
+                <span className="hr-department-count shrink-0">{department.collaborators.length} pessoa(s)</span>
               </div>
               <div className="divide-y divide-[#f0eeee]">
                 {department.collaborators.map((collaborator) => (
-                  <div key={collaborator.userId} className="grid gap-2 px-4 py-2.5 md:grid-cols-[minmax(170px,0.65fr)_minmax(0,1.35fr)] md:items-center md:px-5">
+                  <div key={collaborator.userId} className="grid min-w-0 gap-3 px-4 py-3 lg:grid-cols-[minmax(200px,0.8fr)_minmax(0,1.2fr)] lg:items-center md:px-5">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#ddd8d8] bg-[#f6f4f4] text-[9px] font-bold text-[#514c4c]">{initials(collaborator.userName)}</span>
-                      <div className="min-w-0"><div className="truncate text-[11px] font-semibold text-[#282525]">{collaborator.userName}</div><div className="truncate text-[9px] text-[#817b7b]">Mat. {collaborator.registrationNumber}</div></div>
+                      <span className="hr-avatar flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#ddd8d8] bg-[#f6f4f4] text-[#514c4c]">{initials(collaborator.userName)}</span>
+                      <div className="min-w-0"><div className="hr-person-name">{collaborator.userName}</div><div className="hr-person-detail">Mat. {collaborator.registrationNumber}</div></div>
                     </div>
-                    <div className="flex flex-wrap gap-1.5 md:justify-end">
+                    <div className="flex min-w-0 flex-wrap gap-1.5 lg:justify-end">
                       {collaborator.records.map((record) => (
-                        <span key={record.id} className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] leading-none ${timeRecordTone(record.recordType)}`} title={`${recordTypeLabel(record.recordType)} · ${methodLabel(record.method)}`}>
-                          <span className="font-medium opacity-75">{compactRecordTypeLabel(record.recordType)}</span><strong className="text-[11px]">{timeLabel(record.recordTime)}</strong><span className="hidden text-[9px] opacity-60 2xl:inline">{methodLabel(record.method)}</span>
+                        <span key={record.id} className={`hr-record-chip inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 ${timeRecordTone(record.recordType)}`} title={`${recordTypeLabel(record.recordType)} · ${methodLabel(record.method)}`}>
+                          <span>{compactRecordTypeLabel(record.recordType)}</span><strong>{timeLabel(record.recordTime)}</strong><span className="hidden opacity-75 2xl:inline">{methodLabel(record.method)}</span>
                         </span>
                       ))}
                     </div>
@@ -179,7 +181,7 @@ function ManagementOverview({ summary, userName, canManageTeam }: { summary?: Su
   const vacations = approvedByType(statuses, 'vacation');
   const medicalLeaves = approvedByType(statuses, 'medical_certificate');
   const externalWorkers = approvedByType(statuses, 'external_work');
-  const daysOff = approvedByType(statuses, 'day_off');
+  const daysOff = [...approvedByType(statuses, 'day_off'), ...approvedByType(statuses, 'bank_hours_compensation')];
   const declarations = approvedByType(statuses, 'declaration');
   const homeWorkers = present.filter((person) => person.isRemote || person.workType === 'remote');
   const pendingToday = statuses.filter((person) => person.requestStatus === 'pending').length;
@@ -198,42 +200,41 @@ function ManagementOverview({ summary, userName, canManageTeam }: { summary?: Su
   ];
 
   return (
-    <div className="space-y-5 pb-4 font-sans">
-      <section className="page-hero rounded-2xl">
-        <div className="grid lg:grid-cols-[1fr_auto]">
-          <div className="p-5 md:p-6">
-            <div className="page-eyebrow">{todayLabel()}</div>
-            <h1 className="page-title">{greeting()}, {firstName(userName)}. Este é o radar de hoje.</h1>
-            <p className="page-description">Pessoas fora do fluxo esperado, ausências justificadas e equipes trabalhando fora da empresa, sem misturar com análises históricas.</p>
-          </div>
-          <div className="flex items-center border-t border-[#e7e4e4] bg-[#f8fcfc] px-5 py-4 lg:min-w-64 lg:border-l lg:border-t-0 lg:px-6">
-            <div>
-              <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6e6a6a]">Precisam de atenção</div>
-              <div className="mt-2 flex items-end gap-2"><span className={`text-4xl font-semibold ${attentionCount ? 'text-[#b43737]' : 'text-[#026666]'}`}>{attentionCount}</span><span className="mb-1 text-xs text-[#6e6a6a]">sinal(is)</span></div>
-              <div className="mt-2 flex items-center gap-2 text-[10px] text-[#777171]"><span className={`h-2 w-2 rounded-full ${attentionCount ? 'bg-[#b43737]' : 'bg-[#168077]'}`} />Atualização automática a cada minuto</div>
-            </div>
-          </div>
+    <div className="hr-overview">
+      <section className="hr-heading" aria-labelledby="hr-dashboard-title">
+        <div>
+          <p className="hr-greeting">{greeting()}, {firstName(userName)}.</p>
+          <h1 id="hr-dashboard-title">Dashboard de RH</h1>
+          <p className="hr-heading-description">Presenças, ausências e pendências da equipe hoje.</p>
+          <p className="hr-date">{todayLabel()}</p>
         </div>
-        <div className="grid border-t border-[#e7e4e4] sm:grid-cols-2 xl:grid-cols-4">
+        <div className="hr-attention">
+          <span>Precisam de atenção</span>
+          <div><strong className={attentionCount ? 'text-[#b43737]' : 'text-[#026666]'}>{attentionCount}</strong><span>{attentionCount === 1 ? 'sinal no radar' : 'sinais no radar'}</span></div>
+          <p><span className={`h-1.5 w-1.5 shrink-0 rounded-full ${attentionCount ? 'bg-[#b43737]' : 'bg-[#168077]'}`} />Atualização a cada minuto</p>
+        </div>
+      </section>
+
+      <section className="surface-panel hr-metrics" aria-label="Resumo de hoje">
           {[
             ['Na operação', metrics?.presentToday ?? 0, 'com registro hoje', 'text-[#026666]'],
             ['Sem ponto', missingClockIns.length, 'após o horário', 'text-[#b43737]'],
             ['Atrasados', lateArrivals.length, 'fora da tolerância', 'text-[#9a6918]'],
             ['Para aprovar', metrics?.pendingApprovals ?? 0, 'itens pendentes', 'text-[#74528d]'],
-          ].map(([label, value, note, color], index) => (
-            <div key={String(label)} className={`px-5 py-4 ${index < 3 ? 'border-b border-[#e7e4e4] sm:border-r xl:border-b-0' : ''}`}>
-              <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#777171]">{label}</div>
-              <div className="mt-2 flex items-end justify-between gap-3"><span className={`text-2xl font-semibold ${color}`}>{value}</span><span className="mb-0.5 text-[10px] text-[#8a8585]">{note}</span></div>
+          ].map(([label, value, note, color]) => (
+            <div key={String(label)}>
+              <span>{label}</span>
+              <strong className={String(color)}>{value}</strong>
+              <p>{note}</p>
             </div>
           ))}
-        </div>
       </section>
 
-      <nav className={`surface-panel grid overflow-hidden rounded-2xl ${quickActions.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`} aria-label="Ações rápidas">
+      <nav className={`surface-panel hr-quick-actions grid overflow-hidden ${quickActions.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`} aria-label="Ações rápidas">
         {quickActions.map(([path, title, description], index) => (
           <Link key={path} to={path} className={`group flex items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-[#f6f4f4] ${index < quickActions.length - 1 ? 'border-b border-[#e7e4e4] sm:border-b-0 sm:border-r' : ''}`}>
-            <span><span className="block text-xs font-semibold text-[#191717]">{title}</span><span className="mt-1 block text-[10px] text-[#6e6a6a]">{description}</span></span>
-            <ArrowUpRight className="h-4 w-4 text-[#8a8585] transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[#026666]" />
+            <span className="min-w-0"><strong>{title}</strong><small>{description}</small></span>
+            <ArrowUpRight className="h-4 w-4 shrink-0 text-[#8a8585] transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[#026666]" />
           </Link>
         ))}
       </nav>
@@ -241,9 +242,9 @@ function ManagementOverview({ summary, userName, canManageTeam }: { summary?: Su
       <TimeRecordsByDepartment departments={todayTimeRecords} />
 
       <div>
-        <div className="mb-3 flex flex-wrap items-end justify-between gap-3 px-1">
-          <div><div className="section-kicker">Movimento de hoje</div><h2 className="mt-1 text-xl font-semibold text-[#191717]">Quem está onde — e quem saiu da linha</h2></div>
-          <span className="text-xs text-[#777171]">Somente situações do dia atual</span>
+        <div className="hr-section-heading">
+          <div><h2>Situação da equipe</h2><p>Presenças, atrasos e afastamentos de hoje.</p></div>
+          <span>Somente o dia atual</span>
         </div>
         <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
           <RadarCard title="Sem ponto / possível falta" description="Já passou do horário de entrada e não há registro." icon={UserX} tone="danger" emptyText="Ninguém sem ponto neste momento." people={missingClockIns.map((person) => ({ id: person.userId, name: person.userName, department: person.departmentName, detail: `entrada prevista ${person.scheduleEntryTime}`, badge: person.delayMinutes !== undefined ? `+${formatMinutes(person.delayMinutes)}` : 'sem ponto' }))} />
@@ -267,38 +268,48 @@ function ManagementOverview({ summary, userName, canManageTeam }: { summary?: Su
   );
 }
 
-function EmployeeOverview({ userName, bank, cumulativeBank, latestRecord, remoteEnabled, onRemoteClockIn }: {
+function EmployeeOverview({ userName, bank, cumulativeBank, records, remoteEnabled, loading, failed, onRemoteClockIn }: {
   userName?: string;
   bank?: Summary['bankHours'];
   cumulativeBank?: Summary['bankHours'];
-  latestRecord?: { record_type: string; record_time: string };
+  records: Array<{ id: number; record_type: string; record_time: string; status?: string }>;
   remoteEnabled?: boolean;
+  loading: boolean;
+  failed: boolean;
   onRemoteClockIn: () => void;
 }) {
-  const today = bank?.latestDailyBalance;
-  return (
-    <div className="space-y-5 font-sans">
-      <section className="page-hero rounded-2xl p-5 md:p-6">
-        <div className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#026666]">{todayLabel()}</div>
-        <h2 className="mt-5 max-w-2xl text-3xl font-semibold tracking-[-0.04em] text-[#191717] md:text-4xl">{greeting()}, {firstName(userName)}.</h2>
-        <p className="mt-3 text-sm text-[#6e6a6a]">Sua jornada, sem ruído: marcações, saldo e o que ainda falta cumprir hoje.</p>
-        {remoteEnabled && <button onClick={onRemoteClockIn} className="btn-primary mt-5"><Clock3 className="h-4 w-4" />Registrar ponto</button>}
+  const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' });
+  const currentDate = dayFormatter.format(new Date());
+  const today = bank?.dailyBalances.find(day => day.date === currentDate);
+  const todayRecords = records.filter(record => dayFormatter.format(new Date(record.record_time)) === currentDate).sort((a, b) => a.record_time.localeCompare(b.record_time));
+  const value = (minutes?: number) => loading || failed || minutes === undefined ? '—' : formatMinutes(minutes);
+  const shortcuts = [
+    { path: '/dashboard/my-point', title: 'Meu espelho de ponto', note: 'Marcações e saldo de cada dia', icon: Clock3 },
+    { path: '/dashboard/requests', title: 'Solicitações e documentos', note: 'Ajustes, atestados e declarações', icon: FileCheck2 },
+    ...(remoteEnabled ? [{ path: '/dashboard/remote-work?view=mine', title: 'Minha jornada remota', note: 'Planejamento, status e entregas', icon: Home }] : []),
+  ];
+  return <div className="employee-overview">
+    <section className="employee-heading">
+      <div><p>{greeting()}, {firstName(userName)}.</p><h2>Sua jornada</h2><span>{todayLabel()}</span></div>
+      {remoteEnabled && <button onClick={onRemoteClockIn} className="btn-primary"><Clock3 size={17} />Registrar ponto</button>}
+    </section>
+    {failed && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Não foi possível carregar todos os saldos. Atualize a página para tentar novamente.</p>}
+    <section className="employee-stats" aria-label="Resumo da jornada" aria-busy={loading}>
+      {[
+        ['Horas hoje', value(today?.workedMinutes), 'Trabalhadas no dia'],
+        ['Restante hoje', value(today ? Math.max(today.expectedMinutes - today.workedMinutes, 0) : undefined), 'Para completar a carga prevista'],
+        ['Saldo do mês', value(bank?.balanceMinutesTotal), 'Competência atual'],
+        ['Saldo geral', value(cumulativeBank?.balanceMinutesTotal), 'Banco de horas acumulado'],
+      ].map(([label, amount, note]) => <div key={label}><span>{label}</span><strong>{amount}</strong><small>{note}</small></div>)}
+    </section>
+    <div className="employee-columns">
+      <section className="employee-records">
+        <div className="employee-section-title"><h3>Marcações de hoje</h3><Link to="/dashboard/my-point">Ver histórico <ArrowUpRight size={14} /></Link></div>
+        {loading ? <p className="employee-empty" role="status">Carregando marcações…</p> : todayRecords.length ? <ol>{todayRecords.map(record => <li key={record.id}><span className="employee-record-marker"><Clock3 size={15} /></span><div><strong>{recordTypeLabel(record.record_type)}</strong><small>{record.status === 'pending_approval' ? 'Aguardando aprovação' : record.status === 'rejected' ? 'Rejeitada' : 'Marcação registrada'}</small></div><time dateTime={record.record_time}>{timeLabel(record.record_time)}</time></li>)}</ol> : <div className="employee-empty"><Clock3 size={24} /><p>Nenhuma marcação hoje</p><span>Os registros do dia aparecerão aqui.</span></div>}
       </section>
-      <section className="surface-panel grid overflow-hidden rounded-2xl sm:grid-cols-2 xl:grid-cols-5">
-        {[
-          ['Horas hoje', formatMinutes(today?.workedMinutes ?? 0), 'jornada realizada'],
-          ['Restante hoje', formatMinutes(Math.max((today?.expectedMinutes ?? 0) - (today?.workedMinutes ?? 0), 0)), 'carga prevista'],
-          ['Saldo do mês', formatMinutes(bank?.balanceMinutesTotal ?? 0), 'competência atual'],
-          ['Saldo geral', formatMinutes(cumulativeBank?.balanceMinutesTotal ?? 0), 'banco acumulado'],
-          ['Última marcação', latestRecord ? recordTypeLabel(latestRecord.record_type) : '—', latestRecord ? new Date(latestRecord.record_time).toLocaleString('pt-BR') : 'sem movimentação'],
-        ].map(([label, value, note], index) => <div key={label} className={`p-5 ${index < 4 ? 'border-b border-[#e7e4e4] sm:border-r xl:border-b-0' : ''}`}><div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6e6a6a]">{label}</div><div className="mt-3 text-xl font-semibold text-[#191717]">{value}</div><div className="mt-2 text-[10px] text-[#8a8585]">{note}</div></div>)}
-      </section>
-      <section className="grid gap-5 md:grid-cols-2">
-        <Link to="/dashboard/my-point" className="surface-panel group rounded-2xl p-6 transition-colors hover:bg-[#f8fcfc]"><div className="flex items-center justify-between"><Clock3 className="h-5 w-5 text-[#026666]" /><ArrowUpRight className="h-4 w-4 text-[#8a8585]" /></div><h3 className="mt-8 text-xl font-semibold text-[#191717]">Meu espelho de ponto</h3><p className="mt-2 text-xs leading-5 text-[#6e6a6a]">Consulte a sequência completa de marcações e o saldo diário.</p></Link>
-        <Link to="/dashboard/requests" className="surface-panel group rounded-2xl p-6 transition-colors hover:bg-[#f8fcfc]"><div className="flex items-center justify-between"><FileCheck2 className="h-5 w-5 text-[#026666]" /><ArrowUpRight className="h-4 w-4 text-[#8a8585]" /></div><h3 className="mt-8 text-xl font-semibold text-[#191717]">Solicitações e documentos</h3><p className="mt-2 text-xs leading-5 text-[#6e6a6a]">Envie ajustes, atestados e declarações de comparecimento.</p></Link>
-      </section>
+      <nav className="employee-shortcuts" aria-label="Atalhos do colaborador"><h3>Acessos rápidos</h3>{shortcuts.map(({path, title, note, icon: Icon}) => <Link key={path} to={path}><Icon size={18} /><div><strong>{title}</strong><span>{note}</span></div><ChevronRight size={16} /></Link>)}</nav>
     </div>
-  );
+  </div>;
 }
 
 export default function OverviewPage() {
@@ -321,7 +332,7 @@ export default function OverviewPage() {
   return (
     <>
       {isManagement ? <ManagementOverview summary={summary} userName={auth.user?.name} canManageTeam={canManageTeam} /> : (
-        <EmployeeOverview userName={auth.user?.name} bank={summary?.bankHours} cumulativeBank={cumulativeBankHours.data?.data.bankHours} latestRecord={recent.data?.[0]} remoteEnabled={auth.user?.remote_clock_in_enabled} onRemoteClockIn={() => setIsRemoteModalOpen(true)} />
+        <EmployeeOverview userName={auth.user?.name} bank={summary?.bankHours} cumulativeBank={cumulativeBankHours.data?.data.bankHours} records={recent.data ?? []} loading={hrSummary.isLoading || cumulativeBankHours.isLoading || recent.isLoading} failed={hrSummary.isError || cumulativeBankHours.isError || recent.isError} remoteEnabled={auth.user?.remote_clock_in_enabled} onRemoteClockIn={() => setIsRemoteModalOpen(true)} />
       )}
       <RemoteClockInModal isOpen={isRemoteModalOpen} onClose={() => setIsRemoteModalOpen(false)} />
     </>

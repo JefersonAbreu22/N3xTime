@@ -39,28 +39,10 @@ export default function MyRequestsPage() {
   const pendingCount = (myRequests.data ?? []).filter((request) => request.status === 'pending').length;
 
   return (
-    <div className="space-y-6">
-      <section className="page-hero">
-        <div className="page-hero-grid">
-          <div className="border-b border-[#e7e4e4] p-5 md:p-6 xl:border-b-0 xl:border-r">
-            <div className="page-eyebrow">Solicitações</div>
-            <h2 className="page-title">Pedidos, acompanhamento e histórico</h2>
-            <p className="page-description">
-              Centralize ajustes, documentos e acompanhamentos sem misturar com a consulta do espelho de ponto.
-            </p>
-          </div>
-          <div className="p-5 md:p-6">
-            <div className="text-xs font-semibold uppercase tracking-[0.18em] text-[#6e6a6a]">Situação atual</div>
-            <div className="mt-3 text-2xl font-semibold tracking-[-0.04em] text-[#191717]">{pendingCount} pendente(s)</div>
-            <div className="mt-2 text-sm leading-6 text-[#6e6a6a]">
-              Use esta área para criar novos pedidos e acompanhar o retorno do gestor ou RH.
-            </div>
-            <button onClick={() => setIsRequestModalOpen(true)} className="btn-primary mt-5">
-              <PlusCircle className="h-4 w-4" />
-              Criar Solicitação
-            </button>
-          </div>
-        </div>
+    <div className="employee-page space-y-5">
+      <section className="employee-page-heading">
+        <div><h2>Minhas solicitações</h2><p>Envie documentos e acompanhe a resposta do gestor ou RH.</p></div>
+        <button onClick={() => setIsRequestModalOpen(true)} className="btn-primary"><PlusCircle size={16} />Nova solicitação</button>
       </section>
 
       <section className="grid grid-cols-1 gap-3 md:grid-cols-3">

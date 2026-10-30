@@ -56,6 +56,7 @@ export type ReportsContextType = {
       nightMinutesTotal?: number;
       holidayWorkedMinutes?: number;
       monthlyBreakdown?: Array<{
+        payrollSettledMinutes?: number;
         month: string;
         workedMinutes: number;
         expectedMinutes: number;
@@ -150,13 +151,18 @@ export default function ReportsLayout() {
   const auth = useAuthStore();
   const location = useLocation();
 
-  const [filters, setFilters] = useState({
-    startDate: todayKey(),
-    endDate: todayKey(),
-    departmentId: '',
-    userId: '',
-    dailyUserId: '',
-    dailyDate: todayKey(),
+  const [filters, setFilters] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    const dateParam = (key: string) => /^\d{4}-\d{2}-\d{2}$/.test(params.get(key) ?? '') ? params.get(key)! : todayKey();
+    const userId = /^[1-9]\d*$/.test(params.get('userId') ?? '') ? params.get('userId')! : '';
+    return {
+      startDate: dateParam('startDate'),
+      endDate: dateParam('endDate'),
+      departmentId: '',
+      userId,
+      dailyUserId: userId,
+      dailyDate: todayKey(),
+    };
   });
 
   const enabled = auth.user?.role === 'manager' || auth.user?.role === 'admin';

@@ -47,6 +47,7 @@ const createUserSchema = z.object({
     return Boolean(val);
   }).optional(),
   remote_clock_in_justification: z.string().nullable().optional(),
+  remote_work_detail_mode: z.enum(['inherit', 'required', 'exempt']).optional(),
   hire_date: dateOnlySchema.nullable().optional(),
   requires_time_tracking: z.boolean().optional(),
 });
@@ -375,6 +376,9 @@ export const createEmployee = async (req: AuthRequest, res: Response) => {
       status: payload.status ?? 'active',
       hire_date: payload.hire_date ?? null,
       requires_time_tracking: role === 'admin' ? (payload.requires_time_tracking ?? true) : true,
+      remote_clock_in_enabled: (role !== 'admin' || payload.requires_time_tracking !== false) && Boolean(payload.remote_clock_in_enabled),
+      remote_clock_in_justification: payload.remote_clock_in_enabled && (role !== 'admin' || payload.requires_time_tracking !== false) ? payload.remote_clock_in_justification ?? null : null,
+      remote_work_detail_mode: payload.remote_work_detail_mode ?? 'inherit',
     });
 
     const account = existingAccount ?? await Account.create({
@@ -422,6 +426,9 @@ export const createEmployee = async (req: AuthRequest, res: Response) => {
         status: user.status,
         hire_date: user.hire_date,
         requires_time_tracking: user.requires_time_tracking,
+        remote_clock_in_enabled: user.remote_clock_in_enabled,
+        remote_clock_in_justification: user.remote_clock_in_justification,
+        remote_work_detail_mode: user.remote_work_detail_mode,
       },
     });
   } catch (error) {
@@ -465,6 +472,11 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
     }
 
     const p = parsed.data;
+    const previousRemoteWorkSettings = { remote_work_detail_mode: user.remote_work_detail_mode, remote_clock_in_enabled: user.remote_clock_in_enabled };
+    if (p.remote_work_detail_mode !== undefined && p.remote_work_detail_mode !== user.remote_work_detail_mode) {
+      user.remote_work_detail_mode = p.remote_work_detail_mode;
+      user.remote_work_detail_changed_at = new Date();
+    }
     if (p.status && user.status === 'suspended') {
       return res.status(400).json({ success: false, error: 'Use o Hub de vínculo e acesso para reativar o colaborador e registrar a auditoria.' });
     }
@@ -520,6 +532,7 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
         user.remote_clock_in_justification = null;
       }
     }
+    if (!user.requires_time_tracking) { user.remote_clock_in_enabled = false; user.remote_clock_in_justification = null; }
 
     if (p.password) {
       const membership = await CompanyMembership.findOne({ where: { user_id: user.id } });
@@ -564,7 +577,8 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       action: 'UPDATE_USER',
       entity_name: 'users',
       entity_id: user.id,
-      new_value: { name: user.name, role: user.role, department_id: user.department_id, manager_id: user.manager_id, status: user.status },
+      old_value: previousRemoteWorkSettings,
+      new_value: { name: user.name, role: user.role, department_id: user.department_id, manager_id: user.manager_id, status: user.status, remote_work_detail_mode: user.remote_work_detail_mode },
     }, req);
 
     return res.json({ success: true, message: 'Usuário atualizado.' });
@@ -633,7 +647,7 @@ export const listTeam = async (req: AuthRequest, res: Response) => {
       : { status: { [Op.ne]: 'inactive' }, id: { [Op.in]: managedIds } };
     const users = await User.findAll({
       where,
-      attributes: ['id', 'name', 'email', 'registration_number', 'work_type', 'status', 'suspended_at', 'suspended_by', 'suspension_reason', 'suspension_type', 'suspension_start_date', 'suspension_end_at', 'created_at', 'role', 'manager_id', 'department_id', 'facial_descriptor', 'schedule_id', 'remote_clock_in_enabled', 'remote_clock_in_justification', 'hire_date', 'requires_time_tracking'],
+      attributes: ['id', 'name', 'email', 'registration_number', 'work_type', 'status', 'suspended_at', 'suspended_by', 'suspension_reason', 'suspension_type', 'suspension_start_date', 'suspension_end_at', 'created_at', 'role', 'manager_id', 'department_id', 'facial_descriptor', 'schedule_id', 'remote_clock_in_enabled', 'remote_clock_in_justification', 'remote_work_detail_mode', 'hire_date', 'requires_time_tracking'],
       include: [
         {
           model: User,

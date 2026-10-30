@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import dotenv from 'dotenv';
 import bcrypt from 'bcrypt';
@@ -58,6 +59,9 @@ const { sequelize } = await import('../config/database.js');
 const { connectDatabase } = await import('../models/index.js');
 const {
   Account,
+  AttendanceSummary,
+  WorkSchedule,
+  PayrollAbsenceSettlement,
   Company,
   CompanyMembership,
   CompanyProfile,
@@ -117,13 +121,14 @@ try {
   const baseUrl = `http://127.0.0.1:${serverAddress.port}`;
 
   const api = async (url: string, options: { token?: string; method?: string; body?: unknown } = {}): Promise<ApiResponse> => {
+    const isMultipart = options.body instanceof FormData;
     const response = await fetch(`${baseUrl}${url}`, {
       method: options.method || (options.body === undefined ? 'GET' : 'POST'),
       headers: {
         ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
-        ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(options.body === undefined || isMultipart ? {} : { 'Content-Type': 'application/json' }),
       },
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: isMultipart ? options.body as FormData : options.body === undefined ? undefined : JSON.stringify(options.body),
     });
     const text = await response.text();
     let body: any = null;
@@ -256,6 +261,67 @@ try {
     { id: platformUser.id, role: 'platform_admin', scope: 'platform' }, process.env.JWT_SECRET!, { expiresIn: '10m' }
   );
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+
+  const absenceForm = (userId: number, date: string, withAttachment = false) => {
+    const form = new FormData();
+    form.set('user_id', String(userId));
+    form.set('request_type', withAttachment ? 'declaration' : 'day_off');
+    form.set('target_date', date);
+    form.set('reason', 'Ausência de teste multipart');
+    if (withAttachment) {
+      form.set('absence_start_time', '08:00');
+      form.set('absence_end_time', '10:00');
+      form.set('attachment', new Blob(['%PDF-1.4\nTeste'], { type: 'application/pdf' }), 'declaracao.pdf');
+    }
+    return form;
+  };
+
+  await run('lançamento multipart de ausência preserva o tenant em empresas distintas', async () => {
+    const responses = await Promise.all([
+      api('/api/requests/assign-absence', { token: adminTokenA, body: absenceForm(tenantA.employee.id, '2026-09-14') }),
+      api('/api/requests/assign-absence', { token: adminTokenB, body: absenceForm(tenantB.employee.id, '2026-09-14') }),
+    ]);
+    for (const [index, fixture] of [tenantA, tenantB].entries()) {
+      const response = responses[index];
+      assert.equal(response.status, 201, response.text);
+      assert.equal(response.body.data[0].user_id, fixture.employee.id);
+      const companyId = index === 0 ? companyA.id : companyB.id;
+      assert.equal(response.body.data[0].company_id, companyId);
+      const summary = await runWithTenant(companyId, () => AttendanceSummary.findOne({
+        where: { user_id: fixture.employee.id, date: '2026-09-14' },
+      }));
+      assert.equal(summary?.status, 'justified');
+    }
+  });
+  await run('ausência multipart de colaborador de outro tenant retorna 404 e não persiste', async () => {
+    const response = await api('/api/requests/assign-absence', {
+      token: adminTokenA, body: absenceForm(tenantB.employee.id, '2026-09-15'),
+    });
+    assert.equal(response.status, 404, response.text);
+    const created = await runWithoutTenant(() => EmployeeRequest.count({
+      where: { user_id: tenantB.employee.id, target_date: '2026-09-15' },
+    }));
+    assert.equal(created, 0);
+  });
+  await run('Super Admin lança declaração com anexo na empresa selecionada', async () => {
+    const access = await api(`/api/platform/companies/${companyB.id}/access`, { token: platformToken, method: 'POST' });
+    assert.equal(access.status, 200, access.text);
+    const response = await api('/api/requests/assign-absence', {
+      token: access.body.data.token, body: absenceForm(tenantB.employee.id, '2026-09-16', true),
+    });
+    if (response.body?.data?.[0]?.attachment_url) {
+      cleanupFilePaths.push(path.join(requestsDirectory, path.basename(response.body.data[0].attachment_url)));
+    }
+    assert.equal(response.status, 201, response.text);
+    const request = response.body.data[0];
+    assert.equal(request.company_id, companyB.id);
+    assert.equal(request.reviewed_by, tenantB.admin.id);
+    assert.equal(request.attachment_name, 'declaracao.pdf');
+    assert.equal(request.absence_start_time, '08:00');
+    assert.equal(request.absence_end_time, '10:00');
+    assert.equal((await api(`/api/files/requests/${request.id}/attachment`, { token: adminTokenA })).status, 404);
+    assert.equal((await api(`/api/files/requests/${request.id}/attachment`, { token: adminTokenB })).status, 200);
+  });
 
   await run('bloqueio de e-mail por configuração é auditado e isolado por tenant', async () => {
     await attemptTimeRecordEmail(tenantA.employee, tenantA.record);
@@ -884,6 +950,54 @@ try {
       assert(evidence?.deleted_at);
     });
     assert.equal((await api(`/api/files/records/${expired.id}/photo`, { token: employeeTokenA })).status, 404);
+  });
+
+  await run('quitação de falta em folha preserva ausência, bloqueia duplicidade e isola empresas', async () => {
+    const employee = await runWithTenant(companyA.id, async () => {
+      const schedule = await WorkSchedule.create({ name: 'Jornada Folha', type: 'fixed', entry_time: '08:00', exit_time: '17:00', lunch_duration: 60, work_days: [1, 2, 3, 4, 5] });
+      return User.create({ name: 'Colaborador Folha', cpf: '12121212121', registration_number: 'FOLHA-1', email: 'folha@teste.local',
+        password_hash: passwordHash, role: 'employee', work_type: 'presential', status: 'active', requires_time_tracking: true,
+        schedule_id: schedule.id, hire_date: '2026-01-05', must_change_password: false });
+    });
+    const body = { user_id: employee.id, absence_date: '2026-01-05', minutes: 300, payroll_month: '2026-01', reason: 'Desconto confirmado na folha', request_key: randomUUID() };
+    const url = '/api/reports/payroll-absence-settlements';
+    const concurrent = await Promise.all([
+      api(url, { token: adminTokenA, body }),
+      api(url, { token: adminTokenA, body: { ...body, request_key: randomUUID() } }),
+    ]);
+    assert.deepEqual(concurrent.map(item => item.status).sort(), [201, 409]);
+    const successful = concurrent.find(item => item.status === 201)!;
+    assert.equal(successful.body.data.company_id, companyA.id);
+    // Replaying a successful request is idempotent, including partial discounts.
+    const replay = await api(url, { token: adminTokenA, body: { ...body, request_key: successful.body.data.request_key } });
+    assert.equal(replay.status, 200, replay.text);
+    const dayReport = () => api(`/api/reports/attendance?userId=${employee.id}&startDate=2026-01-05&endDate=2026-01-05`, { token: adminTokenA });
+    let report = await dayReport();
+    assert.equal(report.status, 200, report.text);
+    assert.equal(report.body.data[0].bankHours.balanceMinutesTotal, -180);
+    assert.equal(report.body.data[0].bankHours.absenceDays, 1);
+    assert.equal(report.body.data[0].bankHours.workedMinutesTotal, 0);
+    const remaining = await api(url, { token: adminTokenA, body: { ...body, minutes: 180, request_key: randomUUID() } });
+    assert.equal(remaining.status, 201, remaining.text);
+    report = await dayReport();
+    assert.equal(report.body.data[0].bankHours.balanceMinutesTotal, 0);
+    assert.equal(report.body.data[0].bankHours.payrollSettledMinutesTotal, 480);
+    assert.equal(report.body.data[0].allDailyViews[0].payrollSettledMinutes, 480);
+    const summary = await runWithTenant(companyA.id, () => AttendanceSummary.findOne({ where: { user_id: employee.id, date: '2026-01-05' } }));
+    assert.equal(summary?.bank_balance_minutes, 0);
+    assert.equal(summary?.status, 'absent');
+    assert.equal((await api(url, { token: managerTokenA, body })).status, 403);
+    assert.equal((await api(url, { token: employeeTokenA, body })).status, 403);
+    assert.equal((await api(url, { token: adminTokenB, body: { ...body, request_key: randomUUID() } })).status, 404);
+    assert.equal((await api(`${url}/${successful.body.data.id}/reverse`, { token: adminTokenB, body: { reason: 'Tentativa cruzada' } })).status, 404);
+    const reversed = await api(`${url}/${successful.body.data.id}/reverse`, { token: adminTokenA, body: { reason: 'Desconto corrigido na folha' } });
+    assert.equal(reversed.status, 200, reversed.text);
+    assert.equal((await dayReport()).body.data[0].bankHours.balanceMinutesTotal, -300);
+    const ledger = await runWithTenant(companyA.id, () => PayrollAbsenceSettlement.findAll({ where: { user_id: employee.id } }));
+    assert.equal(ledger.length, 2);
+    assert(ledger.find(item => item.id === successful.body.data.id)?.reversed_at);
+    const invalid = await api(url, { token: adminTokenA, body: { ...body, absence_date: '2026-01-10', request_key: randomUUID() } });
+    assert.equal(invalid.status, 409, invalid.text); // Saturday without a scheduled shift.
   });
 
   const failed = results.filter((item) => item.status === 'FAIL');

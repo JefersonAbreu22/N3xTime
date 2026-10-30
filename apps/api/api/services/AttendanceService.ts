@@ -15,7 +15,11 @@ import {
   getTimeRangeMinutes,
   applyPartialAbsenceCredit,
 } from './AttendanceCalculator.js';
-import { Op } from 'sequelize';
+import { Op, type Transaction } from 'sequelize';
+import { PayrollAbsenceSettlement } from '../models/PayrollAbsenceSettlement.js';
+import { applyPayrollAbsenceSettlement } from './PayrollAbsenceCalculator.js';
+import { BankHoursCompensation } from '../models/BankHoursCompensation.js';
+import { bankHoursLeaveEffect, bankHoursLeaveView, entryAfterBankHoursLeave } from './BankHoursCompensation.js';
 
 export const AttendanceService = {
   /**
@@ -23,12 +27,13 @@ export const AttendanceService = {
    * Deve ser chamado sempre que houver alteração em registros de ponto (inclusão, alteração, exclusão)
    * ou aprovação de atestados/férias que afetem a data.
    */
-  async syncDailySummary(userId: number, dateKey: string) {
+  async syncDailySummary(userId: number, dateKey: string, transaction?: Transaction) {
     // 1. Busca os registros do dia
     const startOfDay = new Date(`${dateKey}T00:00:00`);
     const endOfDay = new Date(`${dateKey}T23:59:59.999`);
 
     const records = await TimeRecord.findAll({
+      transaction,
       where: {
         user_id: userId,
         record_time: {
@@ -40,6 +45,7 @@ export const AttendanceService = {
 
     // 2. Busca o usuário e sua escala atual
     const user = await User.findByPk(userId, {
+      transaction,
       include: [{ model: WorkSchedule, as: 'schedule' }],
     });
 
@@ -56,16 +62,17 @@ export const AttendanceService = {
     const calculationRecords = isBeforeHire || isOutsideEmployment ? [] : records;
 
     // 3. Busca regras da empresa
-    const company = await CompanyProfile.findOne();
+    const company = await CompanyProfile.findOne({ transaction });
     const lateTolerance = company?.late_tolerance_minutes ?? 5;
     const lunchTolerance = company?.lunch_tolerance_minutes ?? 10;
     const nightStart = company?.night_shift_start ?? '22:00';
     const nightEnd = company?.night_shift_end ?? '05:00';
 
     // 4. Busca feriados e ausências justificadas
-    const holiday = await Holiday.findOne({ where: { holiday_date: dateKey } });
+    const holiday = await Holiday.findOne({ where: { holiday_date: dateKey }, transaction });
     
     const justifiedRequests = await EmployeeRequest.findAll({
+      transaction,
       where: {
         user_id: userId,
         target_date: dateKey,
@@ -92,7 +99,12 @@ export const AttendanceService = {
       .filter((request) => request.request_type === 'declaration' && request.absence_start_time && request.absence_end_time)
       .map((request) => request.absence_start_time!)
       .sort()[0] ?? null;
-    const isJustified = fullDayJustified || partialAbsenceMinutes > 0 || isExternalWork;
+    const compensations = await BankHoursCompensation.findAll({
+      where: { user_id: userId, leave_date: dateKey, reversed_at: null }, transaction,
+    });
+    const leaveMinutes = compensations.reduce((sum, row) => sum + row.minutes, 0);
+    const { compensatedMinutes } = bankHoursLeaveEffect(dateKey, isBeforeHire || isOutsideEmployment ? 0 : leaveMinutes);
+    const isJustified = fullDayJustified || partialAbsenceMinutes > 0 || isExternalWork || leaveMinutes > 0;
 
     // 5. Cálculos
     const { workedMinutes, hasCompleteJourney, entryTime, exitTime } = getWorkedMinutesForDay(calculationRecords, schedule, {
@@ -102,6 +114,9 @@ export const AttendanceService = {
 
     const requiredMinutesPerDay = scheduleSummary?.daily_workload_minutes ?? 0;
     const workDays = scheduleSummary?.work_days ?? [1, 2, 3, 4, 5];
+    const weekday = new Date(`${dateKey}T12:00:00`).getDay();
+    const customMinutes = scheduleSummary?.custom_workload?.[weekday];
+    const expectedMinutesForDay = typeof customMinutes === 'number' ? customMinutes : requiredMinutesPerDay;
 
     const requiresWorkday = shouldRequireWorkday({
       dateKey,
@@ -110,9 +125,11 @@ export const AttendanceService = {
       justifiedAbsenceDates: fullDayJustified ? new Set([dateKey]) : new Set(),
       workDays,
       hireDate: user.hire_date,
+      customWorkload: scheduleSummary?.custom_workload,
     });
 
-    let requiredMinutes = isOutsideEmployment ? 0 : (requiresWorkday ? requiredMinutesPerDay : 0);
+    let requiredMinutes = isOutsideEmployment ? 0 : (requiresWorkday ? expectedMinutesForDay : 0);
+    requiredMinutes = Math.max(requiredMinutes - compensatedMinutes, 0);
     let finalWorkedMinutes = workedMinutes;
     const todayStr = getDateKey(new Date());
 
@@ -135,14 +152,23 @@ export const AttendanceService = {
       }).requiredMinutes;
     }
 
-    const balanceMinutes = finalWorkedMinutes - requiredMinutes;
+    const settlements = await PayrollAbsenceSettlement.findAll({
+      transaction,
+      where: { user_id: userId, absence_date: dateKey, reversed_at: null },
+    });
+    const { balanceMinutes: attendanceBalance } = applyPayrollAbsenceSettlement(
+      finalWorkedMinutes - requiredMinutes,
+      dateKey < todayStr && records.length === 0 && !fullDayJustified && !isExternalWork && !isHoliday && !leaveMinutes && requiredMinutes > 0,
+      settlements.reduce((sum, row) => sum + row.minutes, 0),
+    );
+    const balanceMinutes = attendanceBalance - compensatedMinutes;
     let overtimeMinutes = 0;
     let deficitMinutes = 0;
 
-    if (balanceMinutes > 0) {
-      overtimeMinutes = balanceMinutes;
-    } else if (balanceMinutes < 0) {
-      deficitMinutes = Math.abs(balanceMinutes);
+    if (attendanceBalance > 0) {
+      overtimeMinutes = attendanceBalance;
+    } else if (attendanceBalance < 0) {
+      deficitMinutes = Math.abs(attendanceBalance);
     }
 
     const nightMinutes = getNightMinutesBetween(entryTime, exitTime, nightStart, nightEnd);
@@ -150,7 +176,7 @@ export const AttendanceService = {
     let lateMinutes = 0;
     if (entryTime && schedule?.entry_time) {
       lateMinutes = getLateMinutes({
-        scheduleEntryTime: String(schedule.entry_time).slice(0, 5),
+        scheduleEntryTime: entryAfterBankHoursLeave(String(schedule.entry_time), compensations.map(bankHoursLeaveView)),
         actualEntryTime: entryTime,
         lateToleranceMinutes: lateTolerance,
       });
@@ -192,7 +218,7 @@ export const AttendanceService = {
       last_record_time: exitTime,
     };
 
-    const [summary] = await AttendanceSummary.upsert(summaryData);
+    const [summary] = await AttendanceSummary.upsert(summaryData, { transaction });
     return summary;
   },
 

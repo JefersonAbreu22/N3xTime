@@ -1,0 +1,23 @@
+CREATE TABLE `payroll_absence_settlements` (
+    `id` INTEGER NOT NULL AUTO_INCREMENT,
+    `company_id` INTEGER NOT NULL,
+    `user_id` INTEGER NOT NULL,
+    `absence_date` DATE NOT NULL,
+    `minutes` INTEGER NOT NULL,
+    `payroll_month` VARCHAR(7) NOT NULL,
+    `reason` VARCHAR(1000) NOT NULL,
+    `request_key` VARCHAR(36) NOT NULL,
+    `created_by` INTEGER NOT NULL,
+    `created_at` DATETIME(0) NOT NULL,
+    `reversed_by` INTEGER NULL,
+    `reversed_at` DATETIME(0) NULL,
+    `reversal_reason` VARCHAR(1000) NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE INDEX `payroll_absence_settlements_company_id_request_key` (`company_id`, `request_key`),
+    INDEX `payroll_absence_settlements_company_id` (`company_id`),
+    INDEX `payroll_absence_settlements_user_date` (`user_id`, `absence_date`),
+    CONSTRAINT `payroll_absence_settlements_company_fk` FOREIGN KEY (`company_id`) REFERENCES `companies` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT `payroll_absence_settlements_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT `payroll_absence_settlements_creator_fk` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT `payroll_absence_settlements_reverser_fk` FOREIGN KEY (`reversed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

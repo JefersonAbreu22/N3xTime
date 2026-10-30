@@ -23,6 +23,7 @@ import requestsRoutes from './routes/requests.js'
 import platformRoutes from './routes/platform.js'
 import fileRoutes from './routes/files.js'
 import emailRoutes from './routes/email.js'
+import remoteWorkRoutes from './routes/remoteWork.js'
 import './models/index.js'
 import { assertSecurityConfiguration, corsOptions } from './config/security.js'
 import { sequelize } from './config/database.js'
@@ -83,6 +84,7 @@ app.use('/api/requests', requestsRoutes)
 app.use('/api/platform', platformRoutes)
 app.use('/api/files', fileRoutes)
 app.use('/api/email', emailRoutes)
+app.use('/api/remote-work', remoteWorkRoutes)
 
 /**
  * health

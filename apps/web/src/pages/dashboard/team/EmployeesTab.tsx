@@ -23,6 +23,7 @@ interface UserTeam {
   has_biometric?: boolean;
   biometric_sample_count?: number;
   remote_clock_in_enabled?: boolean;
+  remote_work_detail_mode?: 'inherit' | 'required' | 'exempt';
   remote_clock_in_justification?: string;
   requires_time_tracking?: boolean;
   suspended_at?: string | null;

@@ -12,6 +12,9 @@ import { isManagerResponsibleForUser } from '../utils/leadership.js';
 import { DepartmentLeaderAssignment } from '../models/DepartmentLeaderAssignment.js';
 import { DepartmentHierarchyLevel } from '../models/DepartmentHierarchyLevel.js';
 import { dateOnlySchema } from '../validation/dateOnly.js';
+import { sequelize } from '../config/database.js';
+import { assertNoBankHoursLeave } from '../services/BankHoursCompensation.js';
+import { TenantReferenceError } from '../tenancy/tenantReferenceGuard.js';
 
 const timeSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, 'Horário inválido.');
 
@@ -319,9 +322,10 @@ export const assignAbsence = async (req: AuthRequest, res: Response) => {
     if (requester.role === 'manager') {
       const reviewerUser = await User.findByPk(requester.id, { attributes: ['id', 'department_id'] });
       const isResponsible = await isManagerResponsibleForUser(requester.id, reviewerUser?.department_id ?? null, {
+        id: targetUser.id,
         manager_id: targetUser.manager_id,
         department_id: targetUser.department_id,
-      });
+      }, 'approve_requests');
       if (!isResponsible) {
         await cleanupUploadedFile(uploadedFile?.path);
         return res.status(403).json({ success: false, error: 'Você não tem permissão para gerenciar este colaborador.' });
@@ -331,42 +335,53 @@ export const assignAbsence = async (req: AuthRequest, res: Response) => {
     const attachmentName = uploadedFile?.originalname || null;
     const attachmentUrl = uploadedFile ? `/uploads/requests/${uploadedFile.filename}` : null;
 
-    const createdRequests = [];
+    const createdRequests = await sequelize.transaction(async transaction => {
+      // Serialize assignments for this employee and commit the request and its
+      // attendance summary together. A failed recalculation must not leave a
+      // persisted request pointing at an attachment removed by error cleanup.
+      await User.findByPk(payload.user_id, { transaction, lock: transaction.LOCK.UPDATE });
+      const created: EmployeeRequest[] = [];
+      for (const dateKey of datesToProcess) {
+        await assertPeriodOpen(dateKey, 'lançar ausências para datas já fechadas', transaction);
 
-    for (const dateKey of datesToProcess) {
-      await assertPeriodOpen(dateKey, 'lançar ausências para datas já fechadas');
+        await assertNoBankHoursLeave(payload.user_id, dateKey, transaction);
+        const existingRequest = await EmployeeRequest.findOne({
+          transaction,
+          where: {
+            user_id: payload.user_id,
+            target_date: dateKey,
+            status: { [Op.in]: ['approved', 'pending'] },
+            request_type: { [Op.in]: ['vacation', 'day_off', 'medical_certificate', 'declaration', 'external_work'] },
+          }
+        });
 
-      const existingRequest = await EmployeeRequest.findOne({
-        where: {
-          user_id: payload.user_id,
-          target_date: dateKey,
-          status: { [Op.in]: ['approved', 'pending'] },
-          request_type: { [Op.in]: ['vacation', 'day_off', 'medical_certificate', 'declaration', 'external_work'] },
+        if (existingRequest) {
+          continue; // Skip dates that already have an absence assigned
         }
-      });
 
-      if (existingRequest) {
-        continue; // Skip dates that already have an absence assigned
+        const request = await EmployeeRequest.create({
+          user_id: payload.user_id,
+          target_manager_id: requester.id,
+          request_type: payload.request_type,
+          target_date: dateKey,
+          reason: payload.reason,
+          status: 'approved',
+          reviewed_by: requester.id,
+          reviewed_at: new Date(),
+          admin_comment: 'Lançado diretamente pela gestão.',
+          attachment_name: attachmentName,
+          attachment_url: attachmentUrl,
+          absence_start_time: payload.request_type === 'declaration' ? payload.absence_start_time : null,
+          absence_end_time: payload.request_type === 'declaration' ? payload.absence_end_time : null,
+        }, { transaction });
+
+        await AttendanceService.syncDailySummary(payload.user_id, dateKey, transaction);
+        created.push(request);
       }
+      return created;
+    });
 
-      const request = await EmployeeRequest.create({
-        user_id: payload.user_id,
-        target_manager_id: requester.id,
-        request_type: payload.request_type,
-        target_date: dateKey,
-        reason: payload.reason,
-        status: 'approved',
-        reviewed_by: requester.id,
-        reviewed_at: new Date(),
-        admin_comment: 'Lançado diretamente pela gestão.',
-        attachment_name: attachmentName,
-        attachment_url: attachmentUrl,
-        absence_start_time: payload.request_type === 'declaration' ? payload.absence_start_time : null,
-        absence_end_time: payload.request_type === 'declaration' ? payload.absence_end_time : null,
-      });
-
-      await AttendanceService.syncDailySummary(payload.user_id, dateKey);
-
+    for (const request of createdRequests) {
       await AuditService.log({
         user_id: requester.id,
         action: 'ASSIGN_ABSENCE',
@@ -375,17 +390,16 @@ export const assignAbsence = async (req: AuthRequest, res: Response) => {
         old_value: null,
         new_value: {
           request_type: payload.request_type,
-          target_date: dateKey,
+          target_date: request.target_date,
           reason: payload.reason,
           absence_start_time: payload.absence_start_time ?? null,
           absence_end_time: payload.absence_end_time ?? null,
         },
       }, req);
-      
-      createdRequests.push(request);
     }
     
     if (createdRequests.length === 0) {
+      await cleanupUploadedFile(uploadedFile?.path);
       return res.status(409).json({ success: false, error: 'Já existe uma ausência para o(s) dia(s) selecionado(s).' });
     }
 
@@ -395,6 +409,10 @@ export const assignAbsence = async (req: AuthRequest, res: Response) => {
     await cleanupUploadedFile(uploadedFile?.path);
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: error.issues[0]?.message || 'Dados inválidos.' });
+    }
+    if ((error as { statusCode?: number })?.statusCode === 409) return res.status(409).json({ success: false, error: (error as Error).message });
+    if (error instanceof TenantReferenceError) {
+      return res.status(error.statusCode).json({ success: false, error: error.message });
     }
     if (error instanceof Error && error.message.includes('competência')) {
       return res.status(409).json({ success: false, error: error.message });
@@ -464,7 +482,10 @@ export const createEmployeeRequest = async (req: AuthRequest, res: Response) => 
       });
     }
 
-    const request = await EmployeeRequest.create({
+    const request = await sequelize.transaction(async transaction => {
+      await User.findByPk(requester.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (payload.request_type !== 'time_adjustment') await assertNoBankHoursLeave(requester.id, payload.target_date, transaction);
+      return EmployeeRequest.create({
       user_id: requester.id,
       target_manager_id: targetManagerId,
       target_department_id: targetDepartmentId,
@@ -479,6 +500,7 @@ export const createEmployeeRequest = async (req: AuthRequest, res: Response) => 
       reason: payload.reason,
       attachment_name: attachmentName,
       attachment_url: attachmentUrl,
+    }, { transaction });
     });
 
     return res.status(201).json({ success: true, data: request, message: 'Solicitação enviada para análise.' });
@@ -489,6 +511,10 @@ export const createEmployeeRequest = async (req: AuthRequest, res: Response) => 
 
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: error.issues[0]?.message || 'Dados inválidos para a solicitação.' });
+    }
+    if ((error as { statusCode?: number })?.statusCode === 409) return res.status(409).json({ success: false, error: (error as Error).message });
+    if (error instanceof TenantReferenceError) {
+      return res.status(error.statusCode).json({ success: false, error: error.message });
     }
 
     if (error instanceof Error && error.message.includes('competência')) {
@@ -673,8 +699,17 @@ export const reviewEmployeeRequest = async (req: AuthRequest, res: Response) => 
       }
     }
 
-    await request.save();
-    await AttendanceService.syncDailySummary(request.user_id, request.target_date);
+    if (request.request_type !== 'time_adjustment') {
+      await sequelize.transaction(async transaction => {
+        await User.findByPk(request.user_id, { transaction, lock: transaction.LOCK.UPDATE });
+        if (payload.status === 'approved') await assertNoBankHoursLeave(request.user_id, request.target_date, transaction);
+        await request.save({ transaction });
+        await AttendanceService.syncDailySummary(request.user_id, request.target_date, transaction);
+      });
+    } else {
+      await request.save();
+      await AttendanceService.syncDailySummary(request.user_id, request.target_date);
+    }
 
     if (payload.status === 'approved' && request.request_type === 'time_adjustment') {
       const employee = await User.findByPk(request.user_id);
@@ -702,6 +737,10 @@ export const reviewEmployeeRequest = async (req: AuthRequest, res: Response) => 
     console.error('Review employee request error:', error);
     if (error instanceof z.ZodError) {
       return res.status(400).json({ success: false, error: error.issues[0]?.message || 'Dados inválidos para revisão da solicitação.' });
+    }
+    if ((error as { statusCode?: number })?.statusCode === 409) return res.status(409).json({ success: false, error: (error as Error).message });
+    if (error instanceof TenantReferenceError) {
+      return res.status(error.statusCode).json({ success: false, error: error.message });
     }
 
     if (error instanceof Error && error.message.includes('competência')) {

@@ -6,6 +6,9 @@ import { BiometricEvent } from '../models/BiometricEvent.js';
 import { BiometricSample } from '../models/BiometricSample.js';
 import { User } from '../models/User.js';
 import { AuthRequest } from '../middlewares/authMiddleware.js';
+import { dateBounds, RemoteWorkError, saveRemoteWorkEntryPlan, syncRemoteWorkSession } from '../services/RemoteWorkService.js';
+import { remoteWorkDate } from '../services/RemoteWorkTimeline.js';
+import { sequelize } from '../config/database.js';
 import bcrypt from 'bcrypt';
 import { assertPeriodOpen } from '../utils/monthlyClosing.js';
 import { AttendanceService } from '../services/AttendanceService.js';
@@ -976,18 +979,27 @@ export const registerRemoteRecord = async (req: AuthRequest, res: Response) => {
       return rejectRemoteRecord(403, 'Ponto remoto não autorizado para o seu usuário. Solicite liberação ao gestor.');
     }
 
-    const { latitude, longitude, record_type, gps_accuracy } = req.body;
-    const parsedLatitude = Number(latitude);
-    const parsedLongitude = Number(longitude);
+    const { latitude, longitude, record_type, gps_accuracy, remote_work_plan } = req.body;
+    const entryPlan = typeof remote_work_plan === 'string' ? remote_work_plan.trim() : '';
+    if (entryPlan && (entryPlan.length < 10 || entryPlan.length > 4000)) return rejectRemoteRecord(400, 'O planejamento deve ter entre 10 e 4000 caracteres.');
+    const parsedLatitude = typeof latitude === 'string' && latitude.trim() ? Number(latitude) : NaN;
+    const parsedLongitude = typeof longitude === 'string' && longitude.trim() ? Number(longitude) : NaN;
     const parsedGpsAccuracy = gps_accuracy ? Number(gps_accuracy) : null;
     const photoUrl = req.file ? `/uploads/remote_photos/${req.file.filename}` : null;
 
     if (!record_type) {
       return rejectRemoteRecord(400, 'O tipo de registro é obrigatório.');
     }
+    if (record_type !== 'auto' && !AUTOMATIC_SEQUENCE.includes(record_type)) {
+      return rejectRemoteRecord(400, 'Tipo de registro inválido.');
+    }
 
-    if (!Number.isFinite(parsedLatitude) || !Number.isFinite(parsedLongitude)) {
+    if (!Number.isFinite(parsedLatitude) || Math.abs(parsedLatitude) > 90 || !Number.isFinite(parsedLongitude) || Math.abs(parsedLongitude) > 180) {
       return rejectRemoteRecord(400, 'Localização e tipo de registro são obrigatórios.');
+    }
+
+    if (parsedGpsAccuracy !== null && (!Number.isFinite(parsedGpsAccuracy) || parsedGpsAccuracy < 0)) {
+      return rejectRemoteRecord(400, 'A precisão da localização é inválida.');
     }
 
     if (!photoUrl) {
@@ -996,14 +1008,14 @@ export const registerRemoteRecord = async (req: AuthRequest, res: Response) => {
 
     const company = await CompanyProfile.findOne();
     if (!company) {
-      return rejectRemoteRecord(500, 'Empresa não configurada.');
+      return rejectRemoteRecord(409, 'O cadastro da empresa está incompleto. Solicite a configuração ao administrador.');
     }
 
     let distance = null;
     let locationStatus: 'approved' | 'out_of_area' | null = null;
     let remoteReviewRequired = false;
 
-    if (company.latitude && company.longitude && company.allowed_radius) {
+    if (company.latitude !== null && company.longitude !== null && company.allowed_radius) {
       distance = calculateDistance(
         parseFloat(company.latitude.toString()), 
         parseFloat(company.longitude.toString()), 
@@ -1018,63 +1030,81 @@ export const registerRemoteRecord = async (req: AuthRequest, res: Response) => {
     const now = new Date();
     await assertPeriodOpen(now, 'registrar ponto na competência atual');
     
-    const { start, end } = getDayBounds(now);
-    const existingRecords = await TimeRecord.findAll({
-      where: {
-        user_id: user.id,
-        status: { [Op.ne]: 'rejected' },
-        record_time: { [Op.between]: [start, end] },
-      },
-      order: [['record_time', 'ASC']],
-    });
-
-    const lastRecord = existingRecords[existingRecords.length - 1];
-    if (lastRecord) {
-      const diffMs = now.getTime() - new Date(lastRecord.record_time).getTime();
-      if (diffMs < 60_000) {
-        return rejectRemoteRecord(409, 'Já existe uma marcação recente para este colaborador. Aguarde 1 minuto para tentar novamente.');
-      }
-    }
-
-    const resolvedType = normalizeManualType(record_type, existingRecords);
-
     const photoData = await fs.readFile(req.file!.path);
     const photoExpiresAt = new Date(now);
     photoExpiresAt.setUTCMonth(photoExpiresAt.getUTCMonth() + 3);
 
-    const newRecord = await TimeRecord.create({
-      user_id: userId,
-      record_time: now,
-      record_type: resolvedType,
-      method: 'web',
-      latitude: parsedLatitude,
-      longitude: parsedLongitude,
-      location_distance: distance,
-      location_status: locationStatus,
-      photo_url: photoUrl,
-      ip_address: getClientIp(req),
-      device_info: req.headers['user-agent'],
-      gps_accuracy: parsedGpsAccuracy,
-      trust_level: 'medium',
-      status: remoteReviewRequired ? 'pending_approval' : 'valid',
-    });
+    // Serialize simultaneous submissions for this employee; photo and punch commit together.
+    const newRecord = await sequelize.transaction(async transaction => {
+      const currentUser = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!currentUser?.requires_time_tracking || !currentUser.remote_clock_in_enabled) throw new RemoteWorkError(403, 'Ponto remoto não autorizado para o seu usuário.');
+      const { start, end } = dateBounds(remoteWorkDate(now));
+      const existingRecords = await TimeRecord.findAll({
+        where: {
+          user_id: user.id,
+          status: { [Op.ne]: 'rejected' },
+          record_time: { [Op.between]: [start, end] },
+        },
+        order: [['record_time', 'ASC']], transaction,
+      });
 
-    try {
+      const lastRecord = existingRecords[existingRecords.length - 1];
+      if (lastRecord) {
+        const diffMs = now.getTime() - new Date(lastRecord.record_time).getTime();
+        if (diffMs < 60_000) {
+          throw new RemoteWorkError(409, 'Já existe uma marcação recente para este colaborador. Aguarde 1 minuto para tentar novamente.');
+        }
+      }
+
+      let resolvedType: TimeRecord['record_type'];
+      try { resolvedType = normalizeManualType(record_type, existingRecords); }
+      catch (error) { throw new RemoteWorkError(409, (error as Error).message); }
+      const record = await TimeRecord.create({
+        user_id: userId,
+        record_time: now,
+        record_type: resolvedType,
+        method: 'web',
+        latitude: parsedLatitude,
+        longitude: parsedLongitude,
+        location_distance: distance,
+        location_status: locationStatus,
+        photo_url: photoUrl,
+        ip_address: getClientIp(req),
+        device_info: req.headers['user-agent'],
+        gps_accuracy: parsedGpsAccuracy,
+        trust_level: 'medium',
+        status: remoteReviewRequired ? 'pending_approval' : 'valid',
+      }, { transaction });
       await RemotePhotoEvidence.create({
-        record_id: newRecord.id,
+        record_id: record.id,
         photo_data: photoData,
         mime_type: req.file!.mimetype,
         expires_at: photoExpiresAt,
         deleted_at: null,
-      });
-    } catch (evidenceError) {
-      await newRecord.destroy().catch(() => undefined);
-      throw evidenceError;
-    }
+      }, { transaction });
+      return record;
+    });
     recordCreated = true;
+    const resolvedType = newRecord.record_type;
 
-    const dateKey = now.toISOString().split('T')[0];
-    await AttendanceService.syncDailySummary(userId, dateKey);
+    // Evidence failures must never reject an already persisted time punch.
+    // The employee/team endpoint retries reconciliation from the real records.
+    const remoteWorkSession = await syncRemoteWorkSession(userId, remoteWorkDate(now), now).catch(error => {
+      console.error('Remote work reconciliation deferred:', (error as Error).message);
+      return null;
+    });
+    let remoteWorkPlanSaved = false;
+    if (resolvedType === 'entry' && remoteWorkSession && entryPlan) {
+      try { await saveRemoteWorkEntryPlan(remoteWorkSession.id, userId, entryPlan, now); remoteWorkPlanSaved = true; }
+      catch (error) { console.error('Remote work plan deferred:', (error as Error).message); }
+    }
+
+    const dateKey = remoteWorkDate(now);
+    let summaryPending = false;
+    await AttendanceService.syncDailySummary(userId, dateKey).catch(error => {
+      summaryPending = true;
+      console.error('Remote record summary deferred:', { recordId: newRecord.id, message: (error as Error).message });
+    });
 
     const typeTranslations: Record<string, string> = {
       entry: 'Entrada',
@@ -1084,7 +1114,9 @@ export const registerRemoteRecord = async (req: AuthRequest, res: Response) => {
     };
     const translatedType = typeTranslations[resolvedType] || resolvedType;
 
-    await attemptTimeRecordEmail(user, newRecord);
+    await attemptTimeRecordEmail(user, newRecord).catch(error => {
+      console.error('Remote record email deferred:', { recordId: newRecord.id, message: (error as Error).message });
+    });
 
     return res.status(201).json({
       success: true,
@@ -1092,6 +1124,9 @@ export const registerRemoteRecord = async (req: AuthRequest, res: Response) => {
         ? `Ponto remoto (${translatedType}) salvo fora da área permitida e enviado para aprovação.`
         : `Ponto registrado com sucesso como ${translatedType}.`,
       data: serializeRecordWithGeoLinks(newRecord),
+      remoteWorkSessionId: remoteWorkSession?.id ?? null,
+      remoteWorkPlanSaved,
+      summaryPending,
       distance,
       locationStatus,
       mapUrl: buildGoogleMapsUrl(parsedLatitude, parsedLongitude),
@@ -1101,6 +1136,7 @@ export const registerRemoteRecord = async (req: AuthRequest, res: Response) => {
   } catch (error) {
     console.error('Remote record error:', error);
     await discardUploadedPhoto();
+    if (error instanceof RemoteWorkError) return res.status(error.statusCode).json({ success: false, error: error.message });
     if (error instanceof Error && error.message.includes('competência')) {
       return res.status(403).json({ success: false, error: error.message });
     }

@@ -81,3 +81,6 @@ jobs:
 
       - name: Multitenancy integration
         run: pnpm test:multitenancy
+
+      - name: Remote work confirmation windows
+        run: pnpm test:remote-work

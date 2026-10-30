@@ -6,7 +6,7 @@ import { remotePhotoUpload } from '../middlewares/remotePhotoUpload.js';
 const router = Router();
 
 router.post('/', authenticate, registerRecord);
-router.post('/remote', authenticate, remotePhotoUpload.single('foto'), registerRemoteRecord);
+router.post('/remote', authenticate, authorize(['admin', 'manager', 'employee']), remotePhotoUpload, registerRemoteRecord);
 router.post('/pin', authenticate, authorize(['kiosk']), registerRecordByPin);
 router.post('/biometric-failure', authenticate, authorize(['kiosk']), logBiometricFailure);
 router.get('/email-failures', authenticate, authorize(['admin']), getEmailDeliveryFailures);

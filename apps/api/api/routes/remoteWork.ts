@@ -1,0 +1,15 @@
+import { Router } from 'express';
+import { authenticate, authorize } from '../middlewares/authMiddleware.js';
+import { confirmRemoteWork, getMyRemoteWork, listRemoteWork, readRemoteWorkPolicy, readRemoteWorkAttachment, remoteWorkHandler, reviewRemoteWork, saveRemoteWorkContent, updateRemoteWorkPolicy } from '../controllers/remoteWorkController.js';
+import { remoteWorkAttachmentUpload } from '../middlewares/remoteWorkAttachmentUpload.js';
+const router = Router();
+router.use(authenticate, authorize(['admin', 'manager', 'employee']));
+router.get('/policy', remoteWorkHandler(readRemoteWorkPolicy));
+router.put('/policy', authorize(['admin']), remoteWorkHandler(updateRemoteWorkPolicy));
+router.get('/mine', remoteWorkHandler(getMyRemoteWork));
+router.get('/team', authorize(['admin', 'manager']), remoteWorkHandler(listRemoteWork));
+router.get('/:id/attachments/:attachmentId', remoteWorkHandler(readRemoteWorkAttachment));
+router.post('/:id/content', remoteWorkAttachmentUpload, remoteWorkHandler(saveRemoteWorkContent));
+router.post('/:id/check-ins/:checkInId', remoteWorkAttachmentUpload, remoteWorkHandler(confirmRemoteWork));
+router.post('/:id/review', authorize(['admin', 'manager']), remoteWorkHandler(reviewRemoteWork));
+export default router;

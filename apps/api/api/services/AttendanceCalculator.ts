@@ -29,6 +29,7 @@ export const parseDateInput = (value?: string | Date | null, endOfDay = false) =
 };
 
 export const getDateKey = (value: Date | string) => {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const date = new Date(value);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
@@ -67,9 +68,9 @@ export const applyPartialAbsenceCredit = ({
 };
 
 export const getScheduleSummary = (schedule?: WorkSchedule | null) => {
-  if (!schedule || !schedule.entry_time || !schedule.exit_time) return null;
-  const entry = String(schedule.entry_time).slice(0, 5);
-  const exit = String(schedule.exit_time).slice(0, 5);
+  if (!schedule) return null;
+  const entry = schedule.entry_time ? String(schedule.entry_time).slice(0, 5) : null;
+  const exit = schedule.exit_time ? String(schedule.exit_time).slice(0, 5) : null;
   const lunchDuration = Number(schedule.lunch_duration ?? 0);
   const workDays = Array.isArray(schedule.work_days) && schedule.work_days.length
     ? schedule.work_days.map(Number).filter((day) => day >= 0 && day <= 6)
@@ -80,7 +81,10 @@ export const getScheduleSummary = (schedule?: WorkSchedule | null) => {
     lunch_duration: lunchDuration,
     flexible_lunch: Boolean(schedule.flexible_lunch),
     work_days: workDays,
-    daily_workload_minutes: Math.max(timeToMinutes(exit) - timeToMinutes(entry) - lunchDuration, 0),
+    daily_workload_minutes: entry && exit
+      ? Math.max(timeToMinutes(exit) + (timeToMinutes(exit) < timeToMinutes(entry) ? 1440 : 0) - timeToMinutes(entry) - lunchDuration, 0)
+      : 0,
+    custom_workload: schedule.custom_workload,
   };
 };
 
@@ -211,6 +215,7 @@ export const shouldRequireWorkday = ({
   justifiedAbsenceDates,
   workDays,
   hireDate,
+  customWorkload,
 }: {
   dateKey: string;
   requiredMinutesPerDay: number;
@@ -218,14 +223,18 @@ export const shouldRequireWorkday = ({
   justifiedAbsenceDates: Set<string>;
   workDays: number[];
   hireDate?: string | null;
+  customWorkload?: Record<number, number> | null;
 }) => {
   if (hireDate && dateKey < hireDate) return false;
-  if (!requiredMinutesPerDay) return false;
   
   const date = new Date(`${dateKey}T00:00:00`);
   const weekday = date.getDay();
   
-  if (!workDays.includes(weekday)) return false;
+  if (customWorkload && typeof customWorkload[weekday] === 'number') {
+    if (customWorkload[weekday] <= 0) return false;
+  } else {
+    if (!requiredMinutesPerDay || !workDays.includes(weekday)) return false;
+  }
   if (holidayDates.has(dateKey)) return false;
   if (justifiedAbsenceDates.has(dateKey)) return false;
   return true;

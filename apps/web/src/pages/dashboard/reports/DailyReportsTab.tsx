@@ -11,7 +11,7 @@ export default function DailyReportsTab() {
   const bankHoursSearchTerm = bankHoursFilters.search.trim().toLowerCase();
 
   const filteredAttendanceRows = useMemo(() => {
-    return attendanceData.filter((item: { name: string; departmentName: string; registrationNumber: string; managerName: string; bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number; balanceMinutesTotal: number; overtimeMinutes: number; deficitMinutes: number }; pendingApprovals: number; biometricFailures: number; userId: number }) => {
+    return attendanceData.filter((item: { name: string; departmentName: string; registrationNumber: string; managerName: string; bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number; balanceMinutesTotal: number; overtimeMinutes: number; compensatedMinutesTotal?: number; deficitMinutes: number }; pendingApprovals: number; biometricFailures: number; userId: number }) => {
       const matchesSearch = !bankHoursSearchTerm || [
         item.name,
         item.departmentName,
@@ -25,8 +25,8 @@ export default function DailyReportsTab() {
 
       if (!matchesSearch) return false;
 
-      if (bankHoursFilters.risk === 'negative' && item.bankHours.workedMinutesTotal >= item.bankHours.expectedMinutesTotal) return false;
-      if (bankHoursFilters.risk === 'overtime' && item.bankHours.workedMinutesTotal <= item.bankHours.expectedMinutesTotal) return false;
+      if (bankHoursFilters.risk === 'negative' && item.bankHours.balanceMinutesTotal >= 0) return false;
+      if (bankHoursFilters.risk === 'overtime' && item.bankHours.balanceMinutesTotal <= 0) return false;
       if (bankHoursFilters.risk === 'pending' && item.pendingApprovals <= 0) return false;
       if (bankHoursFilters.risk === 'biometric' && item.biometricFailures <= 0) return false;
       if (bankHoursFilters.risk === 'remote_enabled') {
@@ -38,8 +38,8 @@ export default function DailyReportsTab() {
     });
   }, [attendanceData, bankHoursFilters.risk, bankHoursSearchTerm, team]);
 
-  const negativeBalanceCount = filteredAttendanceRows.filter((item: { bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number } }) => item.bankHours.workedMinutesTotal < item.bankHours.expectedMinutesTotal).length;
-  const overtimeUsersCount = filteredAttendanceRows.filter((item: { bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number } }) => item.bankHours.workedMinutesTotal > item.bankHours.expectedMinutesTotal).length;
+  const negativeBalanceCount = filteredAttendanceRows.filter((item: { bankHours: { balanceMinutesTotal: number } }) => item.bankHours.balanceMinutesTotal < 0).length;
+  const overtimeUsersCount = filteredAttendanceRows.filter((item: { bankHours: { balanceMinutesTotal: number } }) => item.bankHours.balanceMinutesTotal > 0).length;
   const pendingAttendanceCount = filteredAttendanceRows.filter((item: { pendingApprovals: number }) => item.pendingApprovals > 0).length;
   const formatBalance = (minutes: number) => {
     if (minutes > 0) return `+${formatMinutes(minutes)}`;
@@ -52,8 +52,8 @@ export default function DailyReportsTab() {
       title: 'Banco de Horas por Colaborador',
       subtitle: `Período ${filters.startDate} até ${filters.endDate}`,
       fileName: `banco-horas-colaboradores-${todayKey()}.xls`,
-      columns: ['Colaborador', 'Setor', 'Dias presentes', 'Pendencias', 'Trabalhadas', 'Carga do Período', 'A Trabalhar (Déficit)', 'Horas Extras', 'Saldo de horas', 'Falhas biométricas'],
-      rows: filteredAttendanceRows.map((item: { name: string; departmentName: string; daysPresent: number; pendingApprovals: number; bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number; balanceMinutesTotal: number; deficitMinutes: number; overtimeMinutes: number; }; biometricFailures: number }) => [
+      columns: ['Colaborador', 'Setor', 'Dias presentes', 'Pendencias', 'Trabalhadas', 'Carga do Período', 'A Trabalhar (Déficit)', 'Horas Extras', 'Compensadas em folgas', 'Saldo de horas', 'Falhas biométricas'],
+      rows: filteredAttendanceRows.map((item: { name: string; departmentName: string; daysPresent: number; pendingApprovals: number; bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number; balanceMinutesTotal: number; deficitMinutes: number; overtimeMinutes: number; compensatedMinutesTotal?: number; }; biometricFailures: number }) => [
         item.name,
         item.departmentName,
         item.daysPresent,
@@ -62,6 +62,7 @@ export default function DailyReportsTab() {
         formatMinutes(item.bankHours.expectedMinutesTotal),
         formatMinutes(item.bankHours.deficitMinutes),
         formatMinutes(item.bankHours.overtimeMinutes),
+        formatMinutes(item.bankHours.compensatedMinutesTotal ?? 0),
         formatBalance(item.bankHours.balanceMinutesTotal),
         item.biometricFailures,
       ]),
@@ -74,8 +75,8 @@ export default function DailyReportsTab() {
       title: 'Banco de Horas por Colaborador',
       subtitle: `Período ${filters.startDate} até ${filters.endDate}`,
       fileName: `banco-horas-colaboradores-${todayKey()}.pdf`,
-      columns: ['Colaborador', 'Setor', 'Dias presentes', 'Pendencias', 'Trabalhadas', 'Carga do Período', 'A Trabalhar (Déficit)', 'Horas Extras', 'Saldo de horas', 'Falhas biométricas'],
-      rows: filteredAttendanceRows.map((item: { name: string; departmentName: string; daysPresent: number; pendingApprovals: number; bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number; balanceMinutesTotal: number; deficitMinutes: number; overtimeMinutes: number; }; biometricFailures: number }) => [
+      columns: ['Colaborador', 'Setor', 'Dias presentes', 'Pendencias', 'Trabalhadas', 'Carga do Período', 'A Trabalhar (Déficit)', 'Horas Extras', 'Compensadas em folgas', 'Saldo de horas', 'Falhas biométricas'],
+      rows: filteredAttendanceRows.map((item: { name: string; departmentName: string; daysPresent: number; pendingApprovals: number; bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number; balanceMinutesTotal: number; deficitMinutes: number; overtimeMinutes: number; compensatedMinutesTotal?: number; }; biometricFailures: number }) => [
         item.name,
         item.departmentName,
         item.daysPresent,
@@ -84,6 +85,7 @@ export default function DailyReportsTab() {
         formatMinutes(item.bankHours.expectedMinutesTotal),
         formatMinutes(item.bankHours.deficitMinutes),
         formatMinutes(item.bankHours.overtimeMinutes),
+        formatMinutes(item.bankHours.compensatedMinutesTotal ?? 0),
         formatBalance(item.bankHours.balanceMinutesTotal),
         item.biometricFailures,
       ]),
@@ -156,6 +158,7 @@ export default function DailyReportsTab() {
                   <th>Carga do Período</th>
                   <th>Faltam (Déficit)</th>
                   <th>Horas Extras</th>
+                  <th>Compensadas em folgas</th>
                   <th>Saldo de horas</th>
                   <th>Pendencias</th>
                   <th>Falhas bio</th>
@@ -163,7 +166,7 @@ export default function DailyReportsTab() {
                 </tr>
               </thead>
               <tbody>
-                {filteredAttendanceRows.slice(0, 30).map((item: { userId: number; name: string; registrationNumber: string; managerName: string; departmentName: string; daysPresent: number; bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number; balanceMinutesTotal: number; overtimeMinutes: number; deficitMinutes: number; latestDailyBalance?: { date: string; balanceMinutes: number } }; pendingApprovals: number; biometricFailures: number }) => (
+                {filteredAttendanceRows.slice(0, 30).map((item: { userId: number; name: string; registrationNumber: string; managerName: string; departmentName: string; daysPresent: number; bankHours: { workedMinutesTotal: number; expectedMinutesTotal: number; balanceMinutesTotal: number; overtimeMinutes: number; compensatedMinutesTotal?: number; deficitMinutes: number; latestDailyBalance?: { date: string; balanceMinutes: number } }; pendingApprovals: number; biometricFailures: number }) => (
                   <tr key={item.userId}>
                     <td>
                       <div className="font-medium text-[#191717]">{item.name}</div>
@@ -175,6 +178,7 @@ export default function DailyReportsTab() {
                     <td>{formatMinutes(item.bankHours.expectedMinutesTotal)}</td>
                     <td>{formatMinutes(item.bankHours.deficitMinutes)}</td>
                     <td>{formatMinutes(item.bankHours.overtimeMinutes)}</td>
+                    <td>{formatMinutes(item.bankHours.compensatedMinutesTotal ?? 0)}</td>
                     <td>
                       <span className={`font-medium ${item.bankHours.balanceMinutesTotal > 0 ? 'text-[#026666]' : item.bankHours.balanceMinutesTotal < 0 ? 'text-[#b43737]' : 'text-[#6e6a6a]'}`}>
                         {formatBalance(item.bankHours.balanceMinutesTotal)}
@@ -187,7 +191,7 @@ export default function DailyReportsTab() {
                 ))}
                 {!filteredAttendanceRows.length && (
                   <tr>
-                    <td colSpan={11} className="py-10 text-center text-[#6e6a6a]">
+                    <td colSpan={12} className="py-10 text-center text-[#6e6a6a]">
                       Nenhum colaborador encontrado para os filtros operacionais atuais.
                     </td>
                   </tr>

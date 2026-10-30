@@ -142,6 +142,95 @@
     @apply min-h-screen bg-[#efeeee] text-[#191717];
   }
 
+  /* One viewport and one page scroller; mobile navigation reserves its own row. */
+  body:has(.dashboard-shell), #root:has(.dashboard-shell) {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .dashboard-shell {
+    position: fixed;
+    inset: 0;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    background: #f5f6f7;
+  }
+
+  .dashboard-content {
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
+    scrollbar-gutter: stable;
+    scroll-padding-block: 1rem;
+  }
+
+  .dashboard-content:focus-visible { outline: 2px solid #026666; outline-offset: -2px; }
+
+  .employee-dialog, .request-dialog { max-height: calc(100dvh - 2rem); overflow: hidden; }
+  .employee-dialog[open], .request-dialog[open] { display: flex; }
+  .employee-dialog-content { scrollbar-gutter: stable; scroll-padding-block: 1rem; }
+
+  .employee-dialog .field-label, .request-dialog .field-label { font-size: 12px; text-transform: none; letter-spacing: 0; font-weight: 500; color: #515d69; }
+  .employee-dialog .field-input, .request-dialog .field-input { border-radius: 6px; background: white; }
+  .employee-page-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-block: 4px 8px; }
+  .employee-page-heading h2 { color: #27313c; font-size: 25px; letter-spacing: -.03em; font-weight: 600; }
+  .employee-page-heading p { color: #626e7a; font-size: 13px; margin-top: 7px; }
+  .employee-page .surface-panel { border-radius: 8px; box-shadow: none; border-color: #e2e6e9; background: white; }
+  .employee-page .metric-label { font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+  .employee-page .metric-value { font-size: 24px; font-variant-numeric: tabular-nums; }
+  .employee-page .metric-card > div:last-child { font-size: 12px; line-height: 1.6; }
+  .employee-page .metric-card svg { width: 16px; height: 16px; color: #75818d; }
+  .employee-page h3 { font-size: 17px; margin-top: 0; letter-spacing: -.02em; }
+  .employee-page .data-table thead th { font-size: 11px; letter-spacing: 0; text-transform: none; }
+  @media (max-width: 1100px) { .employee-page-heading { flex-direction: column; align-items: flex-start; gap: 16px; } }
+
+  .employee-overview { display: grid; gap: 24px; color: #27313c; }
+  .employee-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-block: 4px; }
+  .employee-heading p { font-size: 13px; color: #626e7a; }
+  .employee-heading h2 { font-size: 28px; letter-spacing: -.035em; font-weight: 600; margin-block: 4px 8px; }
+  .employee-heading > div > span { font-size: 13px; color: #626e7a; }
+  .employee-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid #e2e6e9; border-radius: 8px; background: white; overflow: hidden; }
+  .employee-stats > div { padding: 22px; border-right: 1px solid #e2e6e9; }
+  .employee-stats > div:last-child { border-right: 0; }
+  .employee-stats span, .employee-stats small { display: block; color: #626e7a; font-size: 12px; }
+  .employee-stats strong { display: block; margin-block: 10px 8px; font-size: 25px; letter-spacing: -.025em; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .employee-stats small { font-size: 11px; line-height: 1.6; }
+  .employee-columns { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+  .employee-records, .employee-shortcuts { border: 1px solid #e2e6e9; border-radius: 8px; background: white; overflow: hidden; }
+  .employee-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px; border-bottom: 1px solid #e2e6e9; }
+  .employee-overview h3 { font-size: 14px; font-weight: 600; }
+  .employee-section-title a { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #026666; }
+  .employee-records li { display: flex; gap: 12px; align-items: center; margin-inline: 20px; padding-block: 17px; border-bottom: 1px solid #edf0f2; }
+  .employee-records li:last-child { border: 0; }
+  .employee-record-marker { color: #026666; width: 28px; height: 28px; border: 1px solid #e2e6e9; border-radius: 50%; display: grid; place-items: center; }
+  .employee-records li > div { flex: 1; }
+  .employee-records li strong { font-size: 13px; font-weight: 500; }
+  .employee-records li small { display: block; font-size: 11px; color: #626e7a; margin-top: 3px; }
+  .employee-records time { font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .employee-empty { padding: 42px 20px; display: grid; justify-items: center; text-align: center; gap: 8px; color: #626e7a; font-size: 13px; }
+  .employee-empty svg { color: #82909d; margin-bottom: 5px; }
+  .employee-empty span { font-size: 12px; }
+  .employee-shortcuts h3 { padding: 18px 20px; border-bottom: 1px solid #e2e6e9; }
+  .employee-shortcuts a { display: flex; align-items: center; gap: 12px; padding: 20px; border-bottom: 1px solid #edf0f2; color: #626e7a; }
+  .employee-shortcuts a:last-child { border: 0; }
+  .employee-shortcuts a:hover { background: #f7faf9; }
+  .employee-shortcuts a > div { min-width: 0; flex: 1; }
+  .employee-shortcuts strong { display: block; font-size: 13px; font-weight: 500; color: #27313c; }
+  .employee-shortcuts a span { display: block; font-size: 12px; margin-top: 4px; }
+  @media (max-width: 900px) {
+    .employee-stats { grid-template-columns: 1fr 1fr; }
+    .employee-stats > div:nth-child(2) { border-right: 0; }
+    .employee-stats > div:nth-child(-n+2) { border-bottom: 1px solid #e2e6e9; }
+    .employee-columns { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 540px) {
+    .employee-heading { align-items: flex-start; flex-direction: column; gap: 18px; }
+    .employee-heading .btn-primary { width: 100%; }
+    .employee-stats > div { padding: 18px 14px; }
+    .employee-stats strong { font-size: 22px; }
+    .employee-overview { gap: 18px; }
+  }
+
   .surface-panel {
     @apply border bg-[#fcfbfb];
     border-color: var(--line-soft);

@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import { fileURLToPath } from 'url';
+import { withUploadContext } from './withUploadContext.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,12 +28,12 @@ const storage = multer.diskStorage({
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id || 'unknown';
     const timestamp = Date.now();
-    const extension = path.extname(file.originalname || '.jpg').toLowerCase();
+    const extension = file.mimetype === 'image/png' ? '.png' : file.mimetype === 'image/webp' ? '.webp' : '.jpg';
     callback(null, `colaborador_${userId}_${timestamp}${extension}`);
   },
 });
 
-export const remotePhotoUpload = multer({
+const upload = multer({
   storage,
   limits: {
     fileSize: 10 * 1024 * 1024,
@@ -49,4 +50,6 @@ export const remotePhotoUpload = multer({
     error.statusCode = 400;
     callback(error);
   },
-});
+}).single('foto');
+
+export const remotePhotoUpload = withUploadContext(upload);

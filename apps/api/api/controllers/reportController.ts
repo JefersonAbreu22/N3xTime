@@ -1,4 +1,4 @@
-import { Op } from 'sequelize';
+import { Op, UniqueConstraintError, type Transaction } from 'sequelize';
 import { Response } from 'express';
 import { AuthRequest } from '../middlewares/authMiddleware.js';
 import { BiometricEvent } from '../models/BiometricEvent.js';
@@ -12,6 +12,16 @@ import { TimeRecord } from '../models/TimeRecord.js';
 import { User } from '../models/User.js';
 import { WorkSchedule } from '../models/WorkSchedule.js';
 import { applyPartialAbsenceCredit, getTimeRangeMinutes } from '../services/AttendanceCalculator.js';
+import { PayrollAbsenceSettlement } from '../models/PayrollAbsenceSettlement.js';
+import { applyPayrollAbsenceSettlement } from '../services/PayrollAbsenceCalculator.js';
+import { BankHoursCompensation } from '../models/BankHoursCompensation.js';
+import { bankHoursLeaveEffect, bankHoursLeaveView, entryAfterBankHoursLeave, bankHoursToday, shiftBankHoursDate, reservedBankHours, type BankHoursLeave } from '../services/BankHoursCompensation.js';
+import { assertPeriodOpen } from '../utils/monthlyClosing.js';
+import { sequelize } from '../config/database.js';
+import { z } from 'zod';
+import { dateOnlySchema } from '../validation/dateOnly.js';
+import { AuditService } from '../services/AuditService.js';
+import { AttendanceService } from '../services/AttendanceService.js';
 
 const parseDateInput = (value?: string, endOfDay = false) => {
   if (!value) return null;
@@ -135,6 +145,9 @@ const getScheduleSummary = (schedule?: WorkSchedule | null) => {
 };
 
 const createEmptyAttendanceMetrics = () => ({
+  rawBalanceMinutesTotal: 0,
+  payrollSettledMinutesTotal: 0,
+  compensatedMinutesTotal: 0,
   workedMinutesTotal: 0,
   requiredMinutesTotal: 0,
   expectedMinutesTotal: 0,
@@ -156,6 +169,8 @@ const createEmptyAttendanceMetrics = () => ({
     requiredMinutes: number;
     expectedMinutes: number;
     balanceMinutes: number;
+    rawBalanceMinutes: number;
+    payrollSettledMinutes: number;
     hasCompleteJourney: boolean;
     nightMinutes: number;
     isHoliday: boolean;
@@ -174,6 +189,8 @@ const createEmptyAttendanceMetrics = () => ({
   } | null,
   monthlyBreakdown: [] as Array<{
     month: string;
+    compensatedMinutes: number;
+    payrollSettledMinutes: number;
     workedMinutes: number;
     requiredMinutes: number;
     expectedMinutes: number;
@@ -188,8 +205,24 @@ const createEmptyAttendanceMetrics = () => ({
 });
 
 const getDateKey = (value: Date | string) => {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const date = new Date(value);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
+
+const accumulateMonthlyMetrics = (
+  target: ReturnType<typeof createEmptyAttendanceMetrics>['monthlyBreakdown'],
+  source: ReturnType<typeof createEmptyAttendanceMetrics>['monthlyBreakdown'],
+) => {
+  for (const row of source) {
+    const current = target.find(item => item.month === row.month);
+    if (!current) target.push({ ...row });
+    else {
+      const { month: _month, ...values } = row;
+      for (const field of Object.keys(values) as Array<keyof typeof values>) current[field] += values[field];
+    }
+  }
+  target.sort((a, b) => a.month.localeCompare(b.month));
 };
 
 const getWorkedMinutesForDay = (
@@ -385,7 +418,7 @@ const getNightMinutesBetween = (startValue: Date | string | null, endValue: Date
   return totalMinutes;
 };
 
-const buildAttendanceMetrics = (
+export const buildAttendanceMetrics = (
   records: TimeRecord[],
   schedule: WorkSchedule | null | undefined,
   options: {
@@ -398,6 +431,8 @@ const buildAttendanceMetrics = (
     partialAbsenceMinutesByDate?: Map<string, number>;
     partialAbsenceStartTimeByDate?: Map<string, string>;
     externalWorkDates?: Set<string>;
+    payrollSettlementsByDate?: Map<string, number>;
+    bankHoursLeavesByDate?: Map<string, BankHoursLeave[]>;
     nightShiftStart: string;
     nightShiftEnd: string;
     lateToleranceMinutes: number;
@@ -430,6 +465,8 @@ const buildAttendanceMetrics = (
   let lateMinutesTotal = 0;
   const monthlyMap = new Map<string, {
     month: string;
+    compensatedMinutes: number;
+    payrollSettledMinutes: number;
     workedMinutes: number;
     requiredMinutes: number;
     expectedMinutes: number;
@@ -452,6 +489,8 @@ const buildAttendanceMetrics = (
           requiredMinutes: 0,
           expectedMinutes: 0,
           balanceMinutes: 0,
+          rawBalanceMinutes: 0,
+          payrollSettledMinutes: 0,
           hasCompleteJourney: false,
           nightMinutes: 0,
           isHoliday: false,
@@ -461,6 +500,9 @@ const buildAttendanceMetrics = (
         };
       }
 
+      const compensations = options.bankHoursLeavesByDate?.get(date) ?? [];
+      const scheduledCompensationMinutes = compensations.reduce((sum, row) => sum + row.minutes, 0);
+      const { compensatedMinutes } = bankHoursLeaveEffect(date, scheduledCompensationMinutes);
       const dayRecords = recordsByDate.get(date) ?? [];
       const { workedMinutes, hasCompleteJourney, entryTime, exitTime } = getWorkedMinutesForDay(dayRecords, schedule, {
         lunchToleranceMinutes: options.lunchToleranceMinutes,
@@ -487,14 +529,14 @@ const buildAttendanceMetrics = (
       let lateMinutes = 0;
       if (entryTime && schedule?.entry_time && !isExternalWork) {
         lateMinutes = getLateMinutes({
-          scheduleEntryTime: String(schedule.entry_time).slice(0, 5),
+          scheduleEntryTime: entryAfterBankHoursLeave(String(schedule.entry_time), compensations),
           actualEntryTime: entryTime,
           lateToleranceMinutes: options.lateToleranceMinutes,
         });
       }
       lateMinutesTotal += lateMinutes;
 
-      let requiredMinutes = expectedMinutes;
+      let requiredMinutes = Math.max(expectedMinutes - compensatedMinutes, 0);
       
       const todayStr = getDateKey(new Date());
       if (date > todayStr) {
@@ -503,9 +545,9 @@ const buildAttendanceMetrics = (
         // Durante o dia atual, não debita horas não trabalhadas antecipadamente no saldo banco.
         // Apenas o que a pessoa já trabalhou "abate" a exigência temporariamente, ou o saldo banco ficaria muito negativo durante a jornada.
         if (hasCompleteJourney) {
-          requiredMinutes = expectedMinutes;
+          requiredMinutes = Math.max(expectedMinutes - compensatedMinutes, 0);
         } else {
-          requiredMinutes = Math.min(workedMinutes + lateMinutes, expectedMinutes);
+          requiredMinutes = Math.min(workedMinutes + lateMinutes, Math.max(expectedMinutes - compensatedMinutes, 0));
         }
       }
 
@@ -523,12 +565,22 @@ const buildAttendanceMetrics = (
         }).requiredMinutes;
       }
 
-      const balanceMinutes = finalWorkedMinutes - requiredMinutes;
+      const isUnpaidHoliday = options.unpaidHolidayDates?.has(date) ?? false;
+      const isAbsence = dayRecords.length === 0 && requiredMinutes > 0 && !isExternalWork && !isUnpaidHoliday;
+      const isJustifiedAbsence = options.justifiedAbsenceDates.has(date) || partialAbsenceMinutes > 0 || scheduledCompensationMinutes > 0;
+      const { balanceMinutes: attendanceBalance, rawBalanceMinutes, payrollSettledMinutes } = applyPayrollAbsenceSettlement(
+        finalWorkedMinutes - requiredMinutes,
+        isAbsence && !scheduledCompensationMinutes,
+        options.payrollSettlementsByDate?.get(date) ?? 0,
+      );
+      const balanceMinutes = attendanceBalance - compensatedMinutes;
       const nightMinutes = getNightMinutesBetween(entryTime, exitTime, options.nightShiftStart, options.nightShiftEnd);
       
       const monthKey = getMonthKey(date);
       const monthBucket = monthlyMap.get(monthKey) ?? {
         month: monthKey,
+        compensatedMinutes: 0,
+        payrollSettledMinutes: 0,
         workedMinutes: 0,
         requiredMinutes: 0,
         expectedMinutes: 0,
@@ -548,7 +600,6 @@ const buildAttendanceMetrics = (
       monthBucket.expectedMinutes += expectedMinutes;
       monthBucket.nightMinutes += nightMinutes;
 
-      const isUnpaidHoliday = options.unpaidHolidayDates?.has(date) ?? false;
       const isHolidayAny = options.allHolidayDates?.has(date) ?? options.holidayDates.has(date);
 
       if (dayRecords.length === 0 && requiredMinutes > 0 && !isExternalWork && !isUnpaidHoliday) {
@@ -556,7 +607,7 @@ const buildAttendanceMetrics = (
         monthBucket.absenceDays += 1;
       }
 
-      if (options.justifiedAbsenceDates.has(date) || partialAbsenceMinutes > 0) {
+      if (options.justifiedAbsenceDates.has(date) || partialAbsenceMinutes > 0 || scheduledCompensationMinutes > 0) {
         justifiedDays += 1;
         monthBucket.justifiedDays += 1;
       }
@@ -571,14 +622,16 @@ const buildAttendanceMetrics = (
       } else if (dayRecords.length > 0) {
         incompleteDays += 1;
       }
-      if (balanceMinutes > 0) {
-        overtimeMinutes += balanceMinutes;
-        monthBucket.overtimeMinutes += balanceMinutes;
-      } else if (balanceMinutes < 0) {
-        deficitMinutes += Math.abs(balanceMinutes);
-        monthBucket.deficitMinutes += Math.abs(balanceMinutes);
+      if (attendanceBalance > 0) {
+        overtimeMinutes += attendanceBalance;
+        monthBucket.overtimeMinutes += attendanceBalance;
+      } else if (attendanceBalance < 0) {
+        deficitMinutes += Math.abs(attendanceBalance);
+        monthBucket.deficitMinutes += Math.abs(attendanceBalance);
       }
       monthBucket.balanceMinutes += balanceMinutes;
+      monthBucket.payrollSettledMinutes += payrollSettledMinutes;
+      monthBucket.compensatedMinutes += compensatedMinutes;
       monthlyMap.set(monthKey, monthBucket);
 
       return {
@@ -589,17 +642,22 @@ const buildAttendanceMetrics = (
         requiredMinutes,
         expectedMinutes,
         balanceMinutes,
+        rawBalanceMinutes,
+        payrollSettledMinutes, compensatedMinutes, scheduledCompensationMinutes, compensations,
         hasCompleteJourney: hasCompleteJourney || (isExternalWork && date <= todayStr),
         nightMinutes,
         isHoliday: isHolidayAny,
         holidayType: isHolidayAny ? (isUnpaidHoliday ? 'unpaid' as const : 'paid' as const) : null,
-        isJustifiedAbsence: options.justifiedAbsenceDates.has(date) || partialAbsenceMinutes > 0,
+        isJustifiedAbsence: options.justifiedAbsenceDates.has(date) || partialAbsenceMinutes > 0 || scheduledCompensationMinutes > 0,
         isAbsence: dayRecords.length === 0 && requiredMinutes > 0 && !isExternalWork && !isUnpaidHoliday,
       };
     });
 
   return {
     workedMinutesTotal,
+    rawBalanceMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.rawBalanceMinutes, 0),
+    payrollSettledMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.payrollSettledMinutes, 0),
+    compensatedMinutesTotal: dailyBalances.reduce((sum, item) => sum + (item.compensatedMinutes ?? 0), 0),
     requiredMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.requiredMinutes, 0),
     expectedMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.expectedMinutes, 0),
     balanceMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.balanceMinutes, 0),
@@ -832,10 +890,11 @@ const getScopedUser = async (req: AuthRequest, userId: number) => {
   return user;
 };
 
-const getReportingContext = async (userIds: number[], start: Date, end: Date) => {
-  const [companyProfile, holidays, approvedRequests] = await Promise.all([
-    CompanyProfile.findByPk(1),
+const getReportingContext = async (userIds: number[], start: Date, end: Date, transaction?: Transaction) => {
+  const [companyProfile, holidays, approvedRequests, payrollSettlements, bankHoursLeaves] = await Promise.all([
+    CompanyProfile.findOne({ transaction }),
     Holiday.findAll({
+      transaction,
       where: {
         holiday_date: {
           [Op.between]: [getDateKey(start), getDateKey(end)],
@@ -844,6 +903,7 @@ const getReportingContext = async (userIds: number[], start: Date, end: Date) =>
       order: [['holiday_date', 'ASC']],
     }),
     EmployeeRequest.findAll({
+      transaction,
       where: {
         user_id: { [Op.in]: userIds },
         status: 'approved',
@@ -854,8 +914,19 @@ const getReportingContext = async (userIds: number[], start: Date, end: Date) =>
       },
       order: [['target_date', 'ASC']],
     }),
+    PayrollAbsenceSettlement.findAll({ transaction, where: {
+      user_id: { [Op.in]: userIds }, reversed_at: null,
+      absence_date: { [Op.between]: [getDateKey(start), getDateKey(end)] },
+    } }),
+    BankHoursCompensation.findAll({ transaction, where: { user_id: { [Op.in]: userIds }, reversed_at: null, leave_date: { [Op.between]: [getDateKey(start), getDateKey(end)] } } }),
   ]);
 
+  const bankHoursLeavesByUser = new Map<number, Map<string, BankHoursLeave[]>>();
+  for (const row of bankHoursLeaves) {
+    const dates = bankHoursLeavesByUser.get(row.user_id) ?? new Map<string, BankHoursLeave[]>();
+    dates.set(row.leave_date, [...(dates.get(row.leave_date) ?? []), bankHoursLeaveView(row)]);
+    bankHoursLeavesByUser.set(row.user_id, dates);
+  }
   const holidayDates = new Set(holidays.filter(h => h.is_paid).map((holiday) => getDateKey(String(holiday.holiday_date))));
   const unpaidHolidayDates = new Set(holidays.filter(h => !h.is_paid).map((holiday) => getDateKey(String(holiday.holiday_date))));
   const allHolidayDates = new Set(holidays.map((holiday) => getDateKey(String(holiday.holiday_date))));
@@ -864,6 +935,12 @@ const getReportingContext = async (userIds: number[], start: Date, end: Date) =>
   const partialAbsenceMinutesByUser = new Map<number, Map<string, number>>();
   const partialAbsenceStartTimeByUser = new Map<number, Map<string, string>>();
   const externalWorkByUser = new Map<number, Set<string>>();
+  const payrollSettlementsByUser = new Map<number, Map<string, number>>();
+  for (const settlement of payrollSettlements) {
+    const dates = payrollSettlementsByUser.get(settlement.user_id) ?? new Map<string, number>();
+    dates.set(settlement.absence_date, (dates.get(settlement.absence_date) ?? 0) + settlement.minutes);
+    payrollSettlementsByUser.set(settlement.user_id, dates);
+  }
   
   for (const request of approvedRequests) {
     if (request.request_type === 'external_work') {
@@ -889,6 +966,13 @@ const getReportingContext = async (userIds: number[], start: Date, end: Date) =>
     }
   }
 
+  for (const row of bankHoursLeaves) {
+    if (row.mode !== 'full_day') continue;
+    const dates = justifiedAbsencesByUser.get(row.user_id) ?? new Set<string>();
+    dates.add(row.leave_date);
+    justifiedAbsencesByUser.set(row.user_id, dates);
+  }
+
   return {
     companyProfile,
     holidays,
@@ -899,6 +983,7 @@ const getReportingContext = async (userIds: number[], start: Date, end: Date) =>
     partialAbsenceMinutesByUser,
     partialAbsenceStartTimeByUser,
     externalWorkByUser,
+    payrollSettlementsByUser, bankHoursLeavesByUser,
   };
 };
 
@@ -969,6 +1054,8 @@ const buildMonthlyClosingSnapshot = async (periodMonth: string) => {
         partialAbsenceMinutesByDate: reportingContext.partialAbsenceMinutesByUser.get(user.id) ?? new Map<string, number>(),
         partialAbsenceStartTimeByDate: reportingContext.partialAbsenceStartTimeByUser.get(user.id) ?? new Map<string, string>(),
         externalWorkDates: reportingContext.externalWorkByUser.get(user.id) ?? new Set<string>(),
+        payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(user.id),
+        bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(user.id),
         nightShiftStart,
         nightShiftEnd,
         lateToleranceMinutes,
@@ -981,6 +1068,9 @@ const buildMonthlyClosingSnapshot = async (periodMonth: string) => {
     acc.requiredMinutesTotal += metrics.requiredMinutesTotal;
     acc.expectedMinutesTotal += metrics.expectedMinutesTotal;
     acc.balanceMinutesTotal += metrics.balanceMinutesTotal;
+    acc.rawBalanceMinutesTotal += metrics.rawBalanceMinutesTotal;
+    acc.payrollSettledMinutesTotal += metrics.payrollSettledMinutesTotal;
+    acc.compensatedMinutesTotal += metrics.compensatedMinutesTotal;
     acc.overtimeMinutes += metrics.overtimeMinutes;
     acc.deficitMinutes += metrics.deficitMinutes;
     acc.nightMinutesTotal += metrics.nightMinutesTotal;
@@ -990,6 +1080,7 @@ const buildMonthlyClosingSnapshot = async (periodMonth: string) => {
     acc.absenceDays += metrics.absenceDays;
     acc.justifiedDays += metrics.justifiedDays;
     acc.lateMinutesTotal += metrics.lateMinutesTotal;
+    accumulateMonthlyMetrics(acc.monthlyBreakdown, metrics.monthlyBreakdown);
     
     if (users.length === 1) {
       acc.latestDailyBalance = metrics.latestDailyBalance;
@@ -1229,7 +1320,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
       );
       const entryRecord = records.find((record) => record.record_type === 'entry');
       if (!entryRecord) return [];
-      const scheduleEntryTime = user.schedule?.entry_time ? String(user.schedule.entry_time).slice(0, 5) : '09:00';
+      const scheduleEntryTime = entryAfterBankHoursLeave(user.schedule?.entry_time ? String(user.schedule.entry_time) : '09:00', reportingContext.bankHoursLeavesByUser.get(user.id)?.get(bankHoursToday()) ?? []);
       const delayMinutes = getLateMinutes({
         scheduleEntryTime,
         actualEntryTime: entryRecord.record_time,
@@ -1261,6 +1352,8 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
         partialAbsenceMinutesByDate: reportingContext.partialAbsenceMinutesByUser.get(user.id) ?? new Map<string, number>(),
         partialAbsenceStartTimeByDate: reportingContext.partialAbsenceStartTimeByUser.get(user.id) ?? new Map<string, string>(),
         externalWorkDates: reportingContext.externalWorkByUser.get(user.id) ?? new Set<string>(),
+        payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(user.id),
+        bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(user.id),
         nightShiftStart,
         nightShiftEnd,
         lateToleranceMinutes,
@@ -1272,6 +1365,9 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
       acc.requiredMinutesTotal += metrics.requiredMinutesTotal;
       acc.expectedMinutesTotal += metrics.expectedMinutesTotal;
       acc.balanceMinutesTotal += metrics.balanceMinutesTotal;
+      acc.rawBalanceMinutesTotal += metrics.rawBalanceMinutesTotal;
+      acc.payrollSettledMinutesTotal += metrics.payrollSettledMinutesTotal;
+      acc.compensatedMinutesTotal += metrics.compensatedMinutesTotal;
       acc.overtimeMinutes += metrics.overtimeMinutes;
       acc.deficitMinutes += metrics.deficitMinutes;
       acc.nightMinutesTotal += metrics.nightMinutesTotal;
@@ -1281,6 +1377,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
       acc.absenceDays += metrics.absenceDays;
       acc.justifiedDays += metrics.justifiedDays;
       acc.lateMinutesTotal += metrics.lateMinutesTotal;
+      accumulateMonthlyMetrics(acc.monthlyBreakdown, metrics.monthlyBreakdown);
 
       if (users.length === 1) {
         acc.dailyBalances = metrics.dailyBalances;
@@ -1292,7 +1389,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
 
     const departmentBreakdownMap = new Map<
       string,
-      { departmentId: number | null; departmentName: string; totalEmployees: number; presentToday: number; lateToday: number; pendingApprovals: number }
+      { departmentId: number | null; departmentName: string; totalEmployees: number; presentToday: number; bankHoursFullDayOff: number; lateToday: number; pendingApprovals: number }
     >();
 
     for (const user of users) {
@@ -1303,14 +1400,16 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
         departmentName,
         totalEmployees: 0,
         presentToday: 0,
+        bankHoursFullDayOff: 0,
         lateToday: 0,
         pendingApprovals: 0,
       };
       bucket.totalEmployees += 1;
+      if (!(todayRecordMap.get(user.id)?.length) && reportingContext.bankHoursLeavesByUser.get(user.id)?.get(bankHoursToday())?.some(row => row.mode === 'full_day')) bucket.bankHoursFullDayOff += 1;
       if ((todayRecordMap.get(user.id)?.length ?? 0) > 0) bucket.presentToday += 1;
       const entryRecord = (todayRecordMap.get(user.id) ?? []).find((record) => record.record_type === 'entry');
       if (entryRecord) {
-        const scheduleEntryTime = user.schedule?.entry_time ? String(user.schedule.entry_time).slice(0, 5) : '09:00';
+        const scheduleEntryTime = entryAfterBankHoursLeave(user.schedule?.entry_time ? String(user.schedule.entry_time) : '09:00', reportingContext.bankHoursLeavesByUser.get(user.id)?.get(bankHoursToday()) ?? []);
         if (
           getLateMinutes({
             scheduleEntryTime,
@@ -1374,7 +1473,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
         workDays,
         customWorkload: scheduleSummary?.custom_workload,
       })) {
-        const scheduleEntryTime = user.schedule?.entry_time ? String(user.schedule.entry_time).slice(0, 5) : '09:00';
+        const scheduleEntryTime = entryAfterBankHoursLeave(user.schedule?.entry_time ? String(user.schedule.entry_time) : '09:00', reportingContext.bankHoursLeavesByUser.get(user.id)?.get(bankHoursToday()) ?? []);
         const now = new Date();
         const expectedEntry = new Date(`${todayStr}T${scheduleEntryTime}:00`);
         const lateToleranceMinutes = Number(reportingContext.companyProfile?.late_tolerance_minutes ?? 5);
@@ -1446,7 +1545,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
         userId: number;
         userName: string;
         departmentName: string;
-        requestType: EmployeeRequest['request_type'];
+        requestType: EmployeeRequest['request_type'] | 'bank_hours_compensation';
         requestStatus: EmployeeRequest['status'];
         reason: string;
         hasRecordToday: boolean;
@@ -1478,7 +1577,11 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
         customWorkload: scheduleSummary?.custom_workload,
       });
 
-      if (dayRequest && dayRequest.request_type !== 'time_adjustment') {
+      const leavesToday = reportingContext.bankHoursLeavesByUser.get(user.id)?.get(todayKey) ?? [];
+      if (leavesToday.length) {
+        acc.statuses.push({ userId: user.id, userName: user.name, departmentName, requestType: 'bank_hours_compensation', requestStatus: 'approved',
+          reason: leavesToday.map(row => `${row.minutes} min: ${row.reason}`).join(' / '), hasRecordToday: Boolean(lastRecord), lastRecordAt: lastRecord?.record_time ?? null, isRemote, workType: user.work_type });
+      } else if (dayRequest && dayRequest.request_type !== 'time_adjustment') {
         acc.statuses.push({
           userId: user.id,
           userName: user.name,
@@ -1519,7 +1622,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
         metrics: {
           totalEmployees: users.length,
           presentToday,
-          missingToday: Math.max(users.length - presentToday, 0),
+          missingToday: Math.max(users.length - presentToday - users.filter(user => !(todayRecordMap.get(user.id)?.length) && reportingContext.bankHoursLeavesByUser.get(user.id)?.get(bankHoursToday())?.some(row => row.mode === 'full_day')).length, 0),
           lateToday,
           pendingApprovals: (periodRecords.filter((record) => record.status === 'pending_approval').length) + absenceDocuments.filter(req => req.status === 'pending').length,
           adjustedRecords: periodRecords.filter((record) => record.status === 'adjusted').length,
@@ -1551,7 +1654,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
         departmentBreakdown: Array.from(departmentBreakdownMap.values())
           .map((item) => ({
             ...item,
-            missingToday: Math.max(item.totalEmployees - item.presentToday, 0),
+            missingToday: Math.max(item.totalEmployees - item.presentToday - item.bankHoursFullDayOff, 0),
           }))
           .sort((a, b) => b.totalEmployees - a.totalEmployees || a.departmentName.localeCompare(b.departmentName)),
         exceptionQueue,
@@ -1637,6 +1740,8 @@ export const getCumulativeBankHours = async (req: AuthRequest, res: Response) =>
       partialAbsenceMinutesByDate: reportingContext.partialAbsenceMinutesByUser.get(user.id) ?? new Map<string, number>(),
       partialAbsenceStartTimeByDate: reportingContext.partialAbsenceStartTimeByUser.get(user.id) ?? new Map<string, string>(),
       externalWorkDates: reportingContext.externalWorkByUser.get(user.id) ?? new Set<string>(),
+      payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(user.id),
+      bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(user.id),
       nightShiftStart: reportingContext.companyProfile?.night_shift_start ?? '22:00',
       nightShiftEnd: reportingContext.companyProfile?.night_shift_end ?? '05:00',
       lateToleranceMinutes: Number(reportingContext.companyProfile?.late_tolerance_minutes ?? 5),
@@ -1648,7 +1753,10 @@ export const getCumulativeBankHours = async (req: AuthRequest, res: Response) =>
     return res.json({
       success: true,
       data: {
-        bankHours: metrics,
+        bankHours: {
+          ...metrics,
+          reservedCompensationMinutes: await reservedBankHours(user.id, shiftBankHoursDate(bankHoursToday(), 1)),
+        },
         period: { start: getDateKey(start), end: getDateKey(end) },
       },
     });
@@ -1656,6 +1764,326 @@ export const getCumulativeBankHours = async (req: AuthRequest, res: Response) =>
     console.error('Get cumulative bank hours error:', error);
     return res.status(500).json({ success: false, error: 'Erro ao calcular saldo geral do banco de horas.' });
   }
+};
+
+type BankLeaveUser = User & { schedule?: WorkSchedule | null };
+const bankLeaveConflict = (message: string) => Object.assign(new Error(message), { statusCode: 409 });
+const bankLeaveInput = z.object({
+  user_id: z.coerce.number().int().positive(),
+  leave_date: dateOnlySchema,
+  mode: z.enum(['full_day', 'half_day', 'hours']),
+  start_time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+  end_time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+});
+const bankLeaveCreateInput = bankLeaveInput.extend({ reason: z.string().trim().min(5).max(1000), request_key: z.string().uuid() });
+const bankLeaveError = (error: unknown, res: Response) => {
+  if (error instanceof z.ZodError) return res.status(400).json({ success: false, error: error.issues[0]?.message || 'Dados inválidos.' });
+  if (error instanceof UniqueConstraintError) return res.status(409).json({ success: false, error: 'Operação já registrada. Atualize o histórico antes de tentar novamente.' });
+  const message = error instanceof Error ? error.message : '';
+  const status = (error as { statusCode?: number })?.statusCode;
+  if (status && status >= 400 && status < 500) return res.status(status).json({ success: false, error: message });
+  if (message.includes('competência')) return res.status(409).json({ success: false, error: message });
+  console.error('Bank hours compensation error:', error);
+  return res.status(500).json({ success: false, error: 'Não foi possível processar a folga compensatória.' });
+};
+
+const getBankLeaveUser = async (req: AuthRequest, userId: number, manage = false) => {
+  if (!req.user || (req.user.role === 'employee' && (manage || req.user.id !== userId))) return null;
+  const user = await User.findOne({ where: { id: userId, requires_time_tracking: true, status: { [Op.ne]: 'inactive' } },
+    include: [{ model: WorkSchedule, as: 'schedule', required: false }],
+  }) as BankLeaveUser | null;
+  if (user && req.user.role === 'manager' && (manage || user.id !== req.user.id)
+    && !await isManagerResponsibleForUser(req.user.id, null, user, manage ? 'approve_requests' : 'view_reports')) return null;
+  return user;
+};
+
+const cumulativeMetricsForLeave = async (user: BankLeaveUser, endKey: string, transaction?: Transaction) => {
+  const first = user.hire_date ? null : await TimeRecord.findOne({ where: { user_id: user.id }, order: [['record_time', 'ASC']], transaction });
+  const startKey = user.hire_date ?? (first ? getDateKey(first.record_time) : endKey);
+  const { start, end } = getPeriodBounds(startKey > endKey ? endKey : startKey, endKey);
+  const [records, context] = await Promise.all([
+    TimeRecord.findAll({ where: { user_id: user.id, record_time: { [Op.between]: [start, end] } }, transaction, order: [['record_time', 'ASC']] }),
+    getReportingContext([user.id], start, end, transaction),
+  ]);
+  return buildAttendanceMetrics(records, user.schedule, {
+    start, end, holidayDates: context.holidayDates, unpaidHolidayDates: context.unpaidHolidayDates, allHolidayDates: context.allHolidayDates,
+    justifiedAbsenceDates: context.justifiedAbsencesByUser.get(user.id) ?? new Set(),
+    partialAbsenceMinutesByDate: context.partialAbsenceMinutesByUser.get(user.id),
+    partialAbsenceStartTimeByDate: context.partialAbsenceStartTimeByUser.get(user.id),
+    externalWorkDates: context.externalWorkByUser.get(user.id), payrollSettlementsByDate: context.payrollSettlementsByUser.get(user.id),
+    bankHoursLeavesByDate: context.bankHoursLeavesByUser.get(user.id),
+    nightShiftStart: context.companyProfile?.night_shift_start ?? '22:00', nightShiftEnd: context.companyProfile?.night_shift_end ?? '05:00',
+    lateToleranceMinutes: context.companyProfile?.late_tolerance_minutes ?? 5, lunchToleranceMinutes: context.companyProfile?.lunch_tolerance_minutes ?? 10,
+    hireDate: user.hire_date, nonWorkingFromDate: getNonWorkingFromDate(user),
+  });
+};
+
+const previewBankLeave = async (user: BankLeaveUser, payload: z.infer<typeof bankLeaveInput>, transaction?: Transaction) => {
+  const today = bankHoursToday();
+  if (payload.mode === 'full_day' && (payload.start_time || payload.end_time)) throw bankLeaveConflict('A folga integral não utiliza um intervalo de horas.');
+  if (payload.leave_date > shiftBankHoursDate(today, 365)) throw bankLeaveConflict('Agende a compensação em até um ano.');
+  if (isDateBeforeHire(payload.leave_date, user.hire_date) || isDateOutsideEmployment(payload.leave_date, getNonWorkingFromDate(user))) {
+    throw bankLeaveConflict('A data está fora do período de trabalho deste colaborador.');
+  }
+  await assertPeriodOpen(payload.leave_date, 'registrar ou alterar folgas compensatórias', transaction);
+  const schedule = getScheduleSummary(user.schedule);
+  const weekday = getWeekday(payload.leave_date);
+  const custom = schedule?.custom_workload?.[weekday];
+  const scheduledMinutes = typeof custom === 'number' ? custom : schedule?.work_days.includes(weekday) ? schedule.daily_workload_minutes : 0;
+  if (!scheduledMinutes) throw bankLeaveConflict('Não existe jornada prevista para esta data. Confira a escala antes de lançar a folga.');
+  if (await Holiday.findOne({ where: { holiday_date: payload.leave_date }, transaction })) throw bankLeaveConflict('A data é feriado. Selecione um dia de trabalho para compensar o banco.');
+  const [requests, existing, settlements] = await Promise.all([
+    EmployeeRequest.findAll({ where: { user_id: user.id, target_date: payload.leave_date, status: { [Op.in]: ['approved', 'pending'] }, request_type: { [Op.ne]: 'time_adjustment' } }, transaction }),
+    BankHoursCompensation.findAll({ where: { user_id: user.id, leave_date: payload.leave_date, reversed_at: null }, transaction }),
+    PayrollAbsenceSettlement.findOne({ where: { user_id: user.id, absence_date: payload.leave_date, reversed_at: null }, transaction }),
+  ]);
+  if (requests.length || settlements) throw bankLeaveConflict('Já existe ausência, abono ou desconto em folha nesta data. Resolva esse lançamento antes de compensar horas.');
+  let minutes = payload.mode === 'full_day' ? scheduledMinutes : payload.mode === 'half_day' ? Math.floor(scheduledMinutes / 2) : 0;
+  if (payload.mode !== 'full_day') {
+    if (!payload.start_time || !payload.end_time || payload.end_time <= payload.start_time) throw bankLeaveConflict('Informe um intervalo válido, dentro do mesmo dia.');
+    const interval = getTimeRangeMinutes(payload.start_time, payload.end_time);
+    if (payload.mode === 'hours') minutes = interval;
+    else if (interval < minutes || interval > minutes + (schedule?.lunch_duration ?? 0)) throw bankLeaveConflict('O intervalo deve corresponder ao meio expediente, acrescido apenas do almoço quando necessário.');
+    const entry = schedule?.entry_time;
+    const exit = schedule?.exit_time;
+    if (entry && exit && exit > entry && (payload.start_time < entry || payload.end_time > exit)) throw bankLeaveConflict('O intervalo deve estar dentro do expediente da escala.');
+  }
+  const alreadyAssigned = existing.reduce((sum, row) => sum + row.minutes, 0);
+  if (minutes <= 0 || minutes + alreadyAssigned > scheduledMinutes) throw bankLeaveConflict('As horas excedem a carga disponível deste dia ou ele já está compensado.');
+  if (existing.some(row => row.mode !== 'hours') || (existing.length && payload.mode !== 'hours')
+    || existing.some(row => row.start_time && row.end_time && payload.start_time! < row.end_time && payload.end_time! > row.start_time)) {
+    throw bankLeaveConflict('Já existe compensação para este período. Consulte o histórico antes de lançar novamente.');
+  }
+  const bounds = getDayBoundsForDate(payload.leave_date);
+  const records = await TimeRecord.findAll({ where: { user_id: user.id, status: { [Op.ne]: 'rejected' }, record_time: { [Op.between]: [bounds.start, bounds.end] } }, order: [['record_time', 'ASC']], transaction });
+  const worked = getWorkedMinutesForDay(records, user.schedule);
+  if (payload.mode !== 'full_day') {
+    const leaveStart = new Date(`${payload.leave_date}T${payload.start_time}:00`).getTime();
+    const leaveEnd = new Date(`${payload.leave_date}T${payload.end_time}:00`).getTime();
+    let workStart: number | null = null;
+    for (const record of records) {
+      const time = new Date(record.record_time).getTime();
+      if (record.record_type === 'entry' || record.record_type === 'lunch_end') workStart = time;
+      else if ((record.record_type === 'lunch_start' || record.record_type === 'exit') && workStart !== null) {
+        if (leaveStart < time && leaveEnd > workStart) throw bankLeaveConflict('O período da folga coincide com horas já registradas como trabalhadas. Confira o intervalo ou as marcações.');
+        workStart = null;
+      }
+    }
+  }
+  if ((payload.mode === 'full_day' && records.length) || (payload.leave_date < today && records.length && !worked.hasCompleteJourney)) {
+    throw bankLeaveConflict('Confira as marcações: use folga parcial para dias trabalhados e complete os horários do dia antes do lançamento retroativo.');
+  }
+  if (payload.leave_date <= today && worked.workedMinutes + alreadyAssigned + minutes > scheduledMinutes) throw bankLeaveConflict('As horas trabalhadas e compensadas ultrapassam a carga prevista do dia.');
+  // Only completed days finance leave. Future overtime is never anticipated.
+  const balanceDate = shiftBankHoursDate(payload.leave_date < today ? payload.leave_date : today, -1);
+  const metrics = await cumulativeMetricsForLeave(user, balanceDate, transaction);
+  const reservedMinutes = payload.leave_date >= today ? await reservedBankHours(user.id, today, transaction) : alreadyAssigned;
+  const availableMinutes = metrics.balanceMinutesTotal - reservedMinutes;
+  return { scheduledMinutes, minutes, accruedMinutes: metrics.balanceMinutesTotal, reservedMinutes, availableMinutes,
+    remainingMinutes: availableMinutes - minutes, balanceDate, canConfirm: availableMinutes >= minutes };
+};
+
+export const previewBankHoursCompensation = async (req: AuthRequest, res: Response) => {
+  try {
+    const payload = bankLeaveInput.parse(req.query);
+    const user = await getBankLeaveUser(req, payload.user_id, true);
+    if (!user) return res.status(404).json({ success: false, error: 'Colaborador não encontrado no seu escopo de gestão.' });
+    return res.json({ success: true, data: await previewBankLeave(user, payload) });
+  } catch (error) { return bankLeaveError(error, res); }
+};
+
+export const listBankHoursCompensations = async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = z.coerce.number().int().positive().parse(req.query.userId);
+    const user = await getBankLeaveUser(req, userId);
+    if (!user) return res.status(404).json({ success: false, error: 'Colaborador não encontrado.' });
+    const start = dateOnlySchema.parse(req.query.startDate);
+    const end = dateOnlySchema.parse(req.query.endDate);
+    if (start > end) throw bankLeaveConflict('Informe um período válido.');
+    const rows = await BankHoursCompensation.findAll({ where: { user_id: user.id, leave_date: { [Op.between]: [start, end] } }, order: [['leave_date', 'DESC'], ['id', 'DESC']] });
+    const actors = await User.findAll({ where: { id: { [Op.in]: [...new Set(rows.flatMap(row => [row.created_by, row.reversed_by].filter(Boolean)))] } }, attributes: ['id', 'name'] });
+    const names = new Map(actors.map(actor => [actor.id, actor.name]));
+    const canManage = req.user?.role === 'admin' || (req.user?.role === 'manager' && await isManagerResponsibleForUser(req.user.id, null, user, 'approve_requests'));
+    return res.json({ success: true, data: rows.map(row => ({ ...row.toJSON(), created_by_name: names.get(row.created_by), reversed_by_name: names.get(row.reversed_by) })), canManage });
+  } catch (error) { return bankLeaveError(error, res); }
+};
+
+export const createBankHoursCompensation = async (req: AuthRequest, res: Response) => {
+  try {
+    const payload = bankLeaveCreateInput.parse(req.body);
+    const scoped = await getBankLeaveUser(req, payload.user_id, true);
+    if (!scoped) return res.status(404).json({ success: false, error: 'Colaborador não encontrado no seu escopo de gestão.' });
+    const result = await sequelize.transaction(async transaction => {
+      const user = await User.findByPk(scoped.id, { transaction, lock: transaction.LOCK.UPDATE, include: [{ model: WorkSchedule, as: 'schedule', required: false }] }) as BankLeaveUser | null;
+      if (!user || !user.requires_time_tracking || user.status === 'inactive') throw bankLeaveConflict('O colaborador não está disponível para este lançamento.');
+      const duplicate = await BankHoursCompensation.findOne({ where: { request_key: payload.request_key }, transaction });
+      if (duplicate) {
+        if (duplicate.reversed_at || duplicate.user_id !== user.id || duplicate.leave_date !== payload.leave_date || duplicate.mode !== payload.mode
+          || duplicate.reason !== payload.reason || (duplicate.start_time ?? undefined) !== payload.start_time || (duplicate.end_time ?? undefined) !== payload.end_time) throw bankLeaveConflict('Identificador já utilizado para outra operação. Atualize o histórico.');
+        return { row: duplicate, created: false };
+      }
+      const preview = await previewBankLeave(user, payload, transaction);
+      if (!preview.canConfirm) throw bankLeaveConflict('Saldo disponível insuficiente para esta compensação. Não é permitido antecipar horas futuras.');
+      const row = await BankHoursCompensation.create({ user_id: user.id, leave_date: payload.leave_date, mode: payload.mode, minutes: preview.minutes,
+        start_time: payload.mode !== 'full_day' ? payload.start_time : null, end_time: payload.mode !== 'full_day' ? payload.end_time : null,
+        reason: payload.reason, request_key: payload.request_key, created_by: req.user!.id,
+        available_before: preview.availableMinutes, available_after: preview.remainingMinutes,
+      }, { transaction });
+      await AttendanceService.syncDailySummary(user.id, payload.leave_date, transaction);
+      return { row, created: true };
+    });
+    if (result.created) await AuditService.log({ user_id: req.user!.id, action: 'ASSIGN_BANK_HOURS_LEAVE', entity_name: 'bank_hours_compensations', entity_id: result.row.id, new_value: result.row.toJSON() }, req);
+    return res.status(result.created ? 201 : 200).json({ success: true, data: result.row, message: 'Folga compensatória registrada no banco de horas.' });
+  } catch (error) { return bankLeaveError(error, res); }
+};
+
+export const reverseBankHoursCompensation = async (req: AuthRequest, res: Response) => {
+  try {
+    const id = z.coerce.number().int().positive().parse(req.params.id);
+    const { reason } = z.object({ reason: z.string().trim().min(5).max(1000) }).parse(req.body);
+    const original = await BankHoursCompensation.findByPk(id);
+    if (!original || !await getBankLeaveUser(req, original.user_id, true)) return res.status(404).json({ success: false, error: 'Compensação não encontrada no seu escopo.' });
+    const result = await sequelize.transaction(async transaction => {
+      await User.findByPk(original.user_id, { transaction, lock: transaction.LOCK.UPDATE });
+      const row = await BankHoursCompensation.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!row) throw bankLeaveConflict('Compensação não encontrada.');
+      if (row.reversed_at) return { row, changed: false };
+      await assertPeriodOpen(row.leave_date, 'cancelar a folga compensatória', transaction);
+      row.reversed_by = req.user!.id; row.reversed_at = new Date(); row.reversal_reason = reason;
+      await row.save({ transaction });
+      await AttendanceService.syncDailySummary(row.user_id, row.leave_date, transaction);
+      return { row, changed: true };
+    });
+    if (result.changed) await AuditService.log({ user_id: req.user!.id, action: 'REVERSE_BANK_HOURS_LEAVE', entity_name: 'bank_hours_compensations', entity_id: id, new_value: { reason, reversed_at: result.row.reversed_at } }, req);
+    return res.json({ success: true, data: result.row, message: 'Compensação cancelada. Jornada e saldo recalculados; histórico preservado.' });
+  } catch (error) { return bankLeaveError(error, res); }
+};
+
+const payrollSettlementSchema = z.object({
+  user_id: z.number().int().positive(),
+  absence_date: dateOnlySchema,
+  minutes: z.number().int().positive().max(1440),
+  payroll_month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  reason: z.string().trim().min(5).max(1000),
+  request_key: z.string().uuid(),
+});
+
+const payrollConflict = (message: string) => Object.assign(new Error(message), { statusCode: 409 });
+const payrollErrorResponse = (error: unknown, res: Response) => {
+  if (error instanceof UniqueConstraintError) return res.status(409).json({ success: false, error: 'Identificador de operação já utilizado. Atualize a tela e consulte o histórico.' });
+  if (error instanceof z.ZodError) return res.status(400).json({ success: false, error: error.issues[0]?.message });
+  const statusCode = (error as { statusCode?: number })?.statusCode;
+  if (statusCode && statusCode >= 400 && statusCode < 500) {
+    return res.status(statusCode).json({ success: false, error: (error as Error).message });
+  }
+  console.error('Payroll absence settlement error:', error);
+  return res.status(500).json({ success: false, error: 'Erro ao processar a quitação da falta.' });
+};
+
+export const listPayrollAbsenceSettlements = async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = z.coerce.number().int().positive().parse(req.query.userId);
+    if (req.user?.role === 'employee' && req.user.id !== userId) {
+      return res.status(404).json({ success: false, error: 'Colaborador não encontrado.' });
+    }
+    const user = await getScopedUser(req, userId);
+    if (!user) return res.status(404).json({ success: false, error: 'Colaborador não encontrado.' });
+    const start = dateOnlySchema.optional().parse(req.query.startDate);
+    const end = dateOnlySchema.optional().parse(req.query.endDate);
+    const rows = await PayrollAbsenceSettlement.findAll({
+      where: { user_id: user.id, ...(start || end ? { absence_date: {
+        ...(start ? { [Op.gte]: start } : {}), ...(end ? { [Op.lte]: end } : {}),
+      } } : {}) },
+      order: [['absence_date', 'DESC'], ['id', 'DESC']],
+    });
+    const actors = await User.findAll({
+      where: { id: { [Op.in]: [...new Set(rows.flatMap(row => [row.created_by, row.reversed_by].filter(Boolean)))] } },
+      attributes: ['id', 'name'],
+    });
+    const names = new Map(actors.map(actor => [actor.id, actor.name]));
+    return res.json({ success: true, data: rows.map(row => ({
+      ...row.toJSON(), created_by_name: names.get(row.created_by), reversed_by_name: names.get(row.reversed_by),
+    })) });
+  } catch (error) { return payrollErrorResponse(error, res); }
+};
+
+export const createPayrollAbsenceSettlement = async (req: AuthRequest, res: Response) => {
+  try {
+    if (req.user?.role !== 'admin') return res.status(403).json({ success: false, error: 'Somente administradores podem registrar descontos em folha.' });
+    const payload = payrollSettlementSchema.parse(req.body);
+    const today = getDateKey(new Date());
+    if (payload.absence_date >= today) throw payrollConflict('Selecione uma falta de um dia já encerrado.');
+    if (payload.payroll_month < payload.absence_date.slice(0, 7) || payload.payroll_month > today.slice(0, 7)) {
+      throw payrollConflict('A competência da folha deve estar entre o mês da falta e o mês atual.');
+    }
+    const user = await getScopedUser(req, payload.user_id);
+    if (!user) return res.status(404).json({ success: false, error: 'Colaborador não encontrado.' });
+    const result = await sequelize.transaction(async transaction => {
+      // Serialize partial settlements and reversals for this employee.
+      await User.findByPk(user.id, { transaction, lock: transaction.LOCK.UPDATE });
+      const duplicate = await PayrollAbsenceSettlement.findOne({ where: { request_key: payload.request_key }, transaction });
+      if (duplicate) {
+        if (duplicate.reversed_at || duplicate.user_id !== payload.user_id || duplicate.absence_date !== payload.absence_date
+          || duplicate.minutes !== payload.minutes || duplicate.payroll_month !== payload.payroll_month || duplicate.reason !== payload.reason) {
+          throw payrollConflict('Identificador de operação já utilizado. Atualize a tela para um novo lançamento.');
+        }
+        return { record: duplicate, created: false };
+      }
+      const { start, end } = getPeriodBounds(payload.absence_date, payload.absence_date);
+      const [records, context, active] = await Promise.all([
+        TimeRecord.findAll({ where: { user_id: user.id, record_time: { [Op.between]: [start, end] } }, transaction }),
+        getReportingContext([user.id], start, end),
+        PayrollAbsenceSettlement.findAll({ where: { user_id: user.id, absence_date: payload.absence_date, reversed_at: null }, transaction }),
+      ]);
+      const day = buildAttendanceMetrics(records, user.schedule, {
+        start, end, holidayDates: context.holidayDates, unpaidHolidayDates: context.unpaidHolidayDates,
+        justifiedAbsenceDates: context.justifiedAbsencesByUser.get(user.id) ?? new Set(),
+        partialAbsenceMinutesByDate: context.partialAbsenceMinutesByUser.get(user.id),
+        bankHoursLeavesByDate: context.bankHoursLeavesByUser.get(user.id),
+        externalWorkDates: context.externalWorkByUser.get(user.id),
+        nightShiftStart: '22:00', nightShiftEnd: '05:00', lateToleranceMinutes: 0, lunchToleranceMinutes: 0,
+        hireDate: user.hire_date, nonWorkingFromDate: getNonWorkingFromDate(user),
+      }).dailyBalances[0];
+      if (!day?.isAbsence || day.isJustifiedAbsence || day.rawBalanceMinutes >= 0) {
+        throw payrollConflict('A quitação é permitida somente para falta integral sem justificativa.');
+      }
+      const alreadySettled = active.reduce((sum, row) => sum + row.minutes, 0);
+      if (payload.minutes > -day.rawBalanceMinutes - alreadySettled) {
+        throw payrollConflict('As horas informadas excedem a pendência dessa falta ou ela já foi quitada.');
+      }
+      const record = await PayrollAbsenceSettlement.create({ ...payload, created_by: req.user!.id }, { transaction });
+      await AttendanceService.syncDailySummary(user.id, payload.absence_date, transaction);
+      return { record, created: true };
+    });
+    if (result.created) await AuditService.log({
+      user_id: req.user.id, action: 'SETTLE_ABSENCE_PAYROLL', entity_name: 'payroll_absence_settlements',
+      entity_id: result.record.id, new_value: result.record.toJSON(),
+    }, req);
+    return res.status(result.created ? 201 : 200).json({ success: true, data: result.record, message: 'Desconto em folha registrado.' });
+  } catch (error) { return payrollErrorResponse(error, res); }
+};
+
+export const reversePayrollAbsenceSettlement = async (req: AuthRequest, res: Response) => {
+  try {
+    if (req.user?.role !== 'admin') return res.status(403).json({ success: false, error: 'Somente administradores podem estornar descontos em folha.' });
+    const id = z.coerce.number().int().positive().parse(req.params.id);
+    const { reason } = z.object({ reason: z.string().trim().min(5).max(1000) }).parse(req.body);
+    const original = await PayrollAbsenceSettlement.findByPk(id);
+    if (!original) return res.status(404).json({ success: false, error: 'Quitação não encontrada.' });
+    const result = await sequelize.transaction(async transaction => {
+      await User.findByPk(original.user_id, { transaction, lock: transaction.LOCK.UPDATE });
+      const record = await PayrollAbsenceSettlement.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (record.reversed_at) return { record, reversed: false };
+      await record.update({ reversed_by: req.user!.id, reversed_at: new Date(), reversal_reason: reason }, { transaction });
+      await AttendanceService.syncDailySummary(original.user_id, original.absence_date, transaction);
+      return { record, reversed: true };
+    });
+    if (result.reversed) await AuditService.log({
+      user_id: req.user.id, action: 'REVERSE_ABSENCE_PAYROLL', entity_name: 'payroll_absence_settlements', entity_id: id,
+      new_value: { reason },
+    }, req);
+    return res.json({ success: true, data: result.record, message: 'Quitação estornada. As horas voltaram ao saldo pendente.' });
+  } catch (error) { return payrollErrorResponse(error, res); }
 };
 
 export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
@@ -1801,6 +2229,8 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
         partialAbsenceMinutesByDate: reportingContext.partialAbsenceMinutesByUser.get(user.id) ?? new Map<string, number>(),
         partialAbsenceStartTimeByDate: reportingContext.partialAbsenceStartTimeByUser.get(user.id) ?? new Map<string, string>(),
         externalWorkDates: reportingContext.externalWorkByUser.get(user.id) ?? new Set<string>(),
+        payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(user.id),
+        bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(user.id),
         nightShiftStart,
         nightShiftEnd,
         lateToleranceMinutes,
@@ -1808,6 +2238,21 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
         hireDate: user.hire_date,
         nonWorkingFromDate: getNonWorkingFromDate(user),
       });
+      const balanceByDate = new Map(bankHours.dailyBalances.map(day => [day.date, day]));
+      for (const view of allDailyViews) {
+        const balance = balanceByDate.get(view.date);
+        if (balance) Object.assign(view, {
+          balanceMinutes: balance.balanceMinutes,
+          rawBalanceMinutes: balance.rawBalanceMinutes,
+          payrollSettledMinutes: balance.payrollSettledMinutes,
+          compensatedMinutes: balance.compensatedMinutes ?? 0,
+          scheduledCompensationMinutes: balance.scheduledCompensationMinutes ?? 0,
+          compensations: balance.compensations ?? [],
+          requiredMinutes: balance.requiredMinutes,
+        });
+      }
+      const todayBalance = balanceByDate.get(bankHoursToday());
+      if (todayBalance) Object.assign(dailyView, { requiredMinutes: todayBalance.requiredMinutes, balanceMinutes: todayBalance.balanceMinutes, compensatedMinutes: todayBalance.compensatedMinutes ?? 0, scheduledCompensationMinutes: todayBalance.scheduledCompensationMinutes ?? 0, compensations: todayBalance.compensations ?? [] });
       const firstRecord = userRecords[0] ?? null;
       const lastRecord = userRecords[userRecords.length - 1] ?? null;
 
@@ -1929,13 +2374,30 @@ export const getDailySheetReport = async (req: AuthRequest, res: Response) => {
       hireDate: scopedUser.hire_date,
     });
     
-    const requiredMinutes = dailyTimeline.requiredMinutes ?? (requiresWorkday ? expectedMinutesForDay : 0);
+    const dayBalance = buildAttendanceMetrics(dayRecords, scopedUser.schedule, {
+      start, end, holidayDates: reportingContext.holidayDates, unpaidHolidayDates: reportingContext.unpaidHolidayDates, allHolidayDates: reportingContext.allHolidayDates,
+      justifiedAbsenceDates: justifiedDates, partialAbsenceMinutesByDate: reportingContext.partialAbsenceMinutesByUser.get(scopedUser.id),
+      partialAbsenceStartTimeByDate: reportingContext.partialAbsenceStartTimeByUser.get(scopedUser.id), externalWorkDates: reportingContext.externalWorkByUser.get(scopedUser.id),
+      payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(scopedUser.id), bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(scopedUser.id),
+      nightShiftStart, nightShiftEnd, lateToleranceMinutes, lunchToleranceMinutes, hireDate: scopedUser.hire_date, nonWorkingFromDate: getNonWorkingFromDate(scopedUser),
+    }).dailyBalances[0];
+    const requiredMinutes = dayBalance?.requiredMinutes ?? dailyTimeline.requiredMinutes ?? (requiresWorkday ? expectedMinutesForDay : 0);
     const lateMinutes = getLateMinutes({
-      scheduleEntryTime: schedule?.entry_time,
+      scheduleEntryTime: schedule?.entry_time ? entryAfterBankHoursLeave(schedule.entry_time, reportingContext.bankHoursLeavesByUser.get(scopedUser.id)?.get(date) ?? []) : null,
       actualEntryTime: validRecords.find((record) => record.record_type === 'entry')?.record_time ?? null,
       lateToleranceMinutes,
     });
     const nightMinutes = getNightMinutesBetween(workedSummary.entryTime, workedSummary.exitTime, nightShiftStart, nightShiftEnd);
+    const settlementBalance = dayBalance ? {
+      balanceMinutes: dayBalance.balanceMinutes, rawBalanceMinutes: dayBalance.rawBalanceMinutes, payrollSettledMinutes: dayBalance.payrollSettledMinutes,
+      compensatedMinutes: dayBalance.compensatedMinutes ?? 0, scheduledCompensationMinutes: dayBalance.scheduledCompensationMinutes ?? 0, compensations: dayBalance.compensations ?? [],
+    } : applyPayrollAbsenceSettlement(
+      dailyTimeline.balanceMinutes,
+      date < getDateKey(new Date()) && !isBeforeHire && !isOutsideEmployment && dayRecords.length === 0
+        && requiredMinutes > 0 && !justifiedDates.has(date)
+        && !isExternalWork && !reportingContext.allHolidayDates.has(date),
+      reportingContext.payrollSettlementsByUser.get(scopedUser.id)?.get(date) ?? 0,
+    );
 
     const timeline = dayRecords.map((record) => ({
       id: record.id,
@@ -1972,12 +2434,12 @@ export const getDailySheetReport = async (req: AuthRequest, res: Response) => {
           status: dailyTimeline.status,
           workedMinutes: dailyTimeline.workedMinutes,
           requiredMinutes,
-          balanceMinutes: dailyTimeline.balanceMinutes,
+          ...settlementBalance,
           lateMinutes,
           nightMinutes,
           holidayWorkedMinutes: reportingContext.allHolidayDates.has(date) ? workedSummary.workedMinutes : 0,
           isHoliday: reportingContext.allHolidayDates.has(date),
-          isJustifiedAbsence: !isBeforeHire && !isOutsideEmployment && (justifiedDates.has(date) || partialAbsenceMinutes > 0),
+          isJustifiedAbsence: !isBeforeHire && !isOutsideEmployment && (justifiedDates.has(date) || partialAbsenceMinutes > 0 || (dayBalance?.scheduledCompensationMinutes ?? 0) > 0),
           recordCount: dailyTimeline.recordCount,
           hasCompleteJourney: workedSummary.hasCompleteJourney || dailyTimeline.status === 'complete',
           entryTime: dailyTimeline.entryTime,

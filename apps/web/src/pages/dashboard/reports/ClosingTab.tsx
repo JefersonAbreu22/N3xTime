@@ -5,6 +5,8 @@ import { formatMinutes, todayKey } from '../../../components/dashboard/dashboard
 import { useAuthStore } from '../../../stores/authStore';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { reportsApi } from '../../../services/reportsApi';
+import PayrollAbsenceSettlements from '../../../components/dashboard/PayrollAbsenceSettlements';
+import BankHoursCompensations from '../../../components/dashboard/bank-hours/BankHoursCompensations';
 
 
 export default function ClosingTab() {
@@ -57,8 +59,8 @@ export default function ClosingTab() {
       title: 'Espelho Mensal Consolidado',
       subtitle: `Periodo base ${filters.startDate} ate ${filters.endDate} | Empresa ${summaryData?.company?.tradeName || summaryData?.company?.legalName || 'Nao configurada'}`,
       fileName: `espelho-mensal-${todayKey()}.xls`,
-      columns: ['Mes', 'Trabalhadas', 'Exigidas', 'A Trabalhar (Déficit)', 'Extras', 'Faltas', 'Justificadas'],
-      rows: (summaryData?.bankHours?.monthlyBreakdown ?? []).map((month: { month: string; workedMinutes: number; expectedMinutes: number; requiredMinutes: number; balanceMinutes: number; overtimeMinutes: number; deficitMinutes: number; absenceDays: number; justifiedDays: number }) => [
+      columns: ['Mes', 'Trabalhadas', 'Exigidas', 'A Trabalhar (Déficit)', 'Extras', 'Faltas', 'Justificadas', 'Descontadas em folha', 'Compensadas em folgas'],
+      rows: (summaryData?.bankHours?.monthlyBreakdown ?? []).map((month: { compensatedMinutes?: number; payrollSettledMinutes?: number; month: string; workedMinutes: number; expectedMinutes: number; requiredMinutes: number; balanceMinutes: number; overtimeMinutes: number; deficitMinutes: number; absenceDays: number; justifiedDays: number }) => [
         new Date(`${month.month}-01T12:00:00`).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }),
         formatMinutes(month.workedMinutes),
         formatMinutes(month.expectedMinutes),
@@ -66,6 +68,8 @@ export default function ClosingTab() {
         formatMinutes(month.overtimeMinutes),
         month.absenceDays,
         month.justifiedDays,
+        formatMinutes(month.payrollSettledMinutes ?? 0),
+        formatMinutes(month.compensatedMinutes ?? 0),
       ]),
     });
   };
@@ -76,8 +80,8 @@ export default function ClosingTab() {
       title: 'Espelho Mensal Consolidado',
       subtitle: `Periodo base ${filters.startDate} ate ${filters.endDate} | Empresa ${summaryData?.company?.tradeName || summaryData?.company?.legalName || 'Nao configurada'}`,
       fileName: `espelho-mensal-${todayKey()}.pdf`,
-      columns: ['Mes', 'Trabalhadas', 'Exigidas', 'A Trabalhar (Déficit)', 'Extras', 'Faltas', 'Justificadas'],
-      rows: (summaryData?.bankHours.monthlyBreakdown ?? []).map((month: { month: string; workedMinutes: number; expectedMinutes: number; requiredMinutes: number; balanceMinutes: number; overtimeMinutes: number; deficitMinutes: number; absenceDays: number; justifiedDays: number }) => [
+      columns: ['Mes', 'Trabalhadas', 'Exigidas', 'A Trabalhar (Déficit)', 'Extras', 'Faltas', 'Justificadas', 'Descontadas em folha', 'Compensadas em folgas'],
+      rows: (summaryData?.bankHours.monthlyBreakdown ?? []).map((month: { compensatedMinutes?: number; payrollSettledMinutes?: number; month: string; workedMinutes: number; expectedMinutes: number; requiredMinutes: number; balanceMinutes: number; overtimeMinutes: number; deficitMinutes: number; absenceDays: number; justifiedDays: number }) => [
         new Date(`${month.month}-01T12:00:00`).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }),
         formatMinutes(month.workedMinutes),
         formatMinutes(month.expectedMinutes),
@@ -85,6 +89,8 @@ export default function ClosingTab() {
         formatMinutes(month.overtimeMinutes),
         month.absenceDays,
         month.justifiedDays,
+        formatMinutes(month.payrollSettledMinutes ?? 0),
+        formatMinutes(month.compensatedMinutes ?? 0),
       ]),
     });
   };
@@ -92,6 +98,7 @@ export default function ClosingTab() {
   return (
     <div className="space-y-6">
       <section className="surface-panel p-5">
+        <p className="mb-4 text-sm text-[#6e6a6a]">Competências fechadas preservam os valores do fechamento. Descontos em folha posteriores são exibidos no saldo pendente e no histórico de quitações.</p>
         <ReportSectionHeader
           eyebrow="Fechamento mensal"
           title="Controle de competencias da operacao"
@@ -113,7 +120,7 @@ export default function ClosingTab() {
                   <th>Status</th>
                   <th>Trabalhadas</th>
                   <th>Carga Mensal</th>
-                  <th>A Trabalhar (Déficit)</th>
+                  <th>Déficit no fechamento</th>
                   <th>Horas Extras</th>
                   <th>Fechado por</th>
                   <th>Acoes</th>
@@ -206,7 +213,7 @@ export default function ClosingTab() {
                                 ['Status', item.status === 'closed' ? 'Fechado' : 'Aberto'],
                                 ['Total de Horas Trabalhadas', formatMinutes(workedMinutes)],
                                 ['Carga Horária Mensal Exigida', formatMinutes(requiredMinutes)],
-                                ['A Trabalhar (Déficit)', formatMinutes(deficitMinutes)],
+                                ['Déficit no fechamento', formatMinutes(deficitMinutes)],
                                 ['Horas Extras', formatMinutes(overtimeMinutes)],
                                 ['Responsável pelo Fechamento', item.closedByName || '—'],
                                 ['Data de Fechamento', item.closedAt ? new Date(item.closedAt).toLocaleString() : '—'],
@@ -251,6 +258,8 @@ export default function ClosingTab() {
                 <th>Trabalhadas</th>
                 <th>Exigidas</th>
                 <th>Saldo</th>
+                <th>Descontadas em folha</th>
+                <th>Compensadas em folgas</th>
                 <th>Extras</th>
                 <th>Deficit</th>
                 <th>Faltas</th>
@@ -258,7 +267,7 @@ export default function ClosingTab() {
               </tr>
             </thead>
             <tbody>
-              {(summaryData?.bankHours?.monthlyBreakdown ?? []).map((month: { month: string; workedMinutes: number; requiredMinutes: number; balanceMinutes: number; overtimeMinutes: number; deficitMinutes: number; absenceDays: number; justifiedDays: number }) => (
+              {(summaryData?.bankHours?.monthlyBreakdown ?? []).map((month: { compensatedMinutes?: number; payrollSettledMinutes?: number; month: string; workedMinutes: number; requiredMinutes: number; balanceMinutes: number; overtimeMinutes: number; deficitMinutes: number; absenceDays: number; justifiedDays: number }) => (
                 <tr key={month.month}>
                   <td className="font-medium text-[#191717]">
                     {new Date(`${month.month}-01T12:00:00`).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}
@@ -266,6 +275,8 @@ export default function ClosingTab() {
                   <td>{formatMinutes(month.workedMinutes)}</td>
                   <td>{formatMinutes(month.requiredMinutes)}</td>
                   <td>{formatMinutes(month.balanceMinutes)}</td>
+                  <td>{formatMinutes(month.payrollSettledMinutes ?? 0)}</td>
+                  <td>{formatMinutes(month.compensatedMinutes ?? 0)}</td>
                   <td>{formatMinutes(month.overtimeMinutes)}</td>
                   <td>{formatMinutes(month.deficitMinutes)}</td>
                   <td>{month.absenceDays}</td>
@@ -372,6 +383,8 @@ export default function ClosingTab() {
           </div>
         )}
       </section>
+      {parsedUserId && <PayrollAbsenceSettlements key={`${parsedUserId}:${filters.startDate}:${filters.endDate}`} userId={parsedUserId} startDate={filters.startDate} endDate={filters.endDate} />}
+      {parsedUserId && <BankHoursCompensations key={parsedUserId} userId={parsedUserId} userName={attendanceData.find(user => user.userId === parsedUserId)?.name ?? 'Colaborador selecionado'} startDate={filters.startDate} endDate={filters.endDate} />}
     </div>
   );
 }

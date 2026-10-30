@@ -1,4 +1,4 @@
-import { Model, ModelStatic } from 'sequelize';
+import { Model, ModelStatic, type Transaction } from 'sequelize';
 
 export class TenantReferenceError extends Error {
   readonly statusCode = 400;
@@ -14,11 +14,12 @@ export const guardTenantReference = (
   field: string,
   target: ModelStatic<Model>
 ) => {
-  source.addHook('beforeValidate', async (instance: Model) => {
+  source.addHook('beforeValidate', async (instance: Model, options) => {
     const referenceId = instance.getDataValue(field);
     if (referenceId === null || referenceId === undefined) return;
 
-    const existsInTenant = await target.count({ where: { id: referenceId } });
+    const transaction = (options as { transaction?: Transaction }).transaction;
+    const existsInTenant = await target.count({ where: { id: referenceId }, transaction });
     if (!existsInTenant) {
       throw new TenantReferenceError(field);
     }
