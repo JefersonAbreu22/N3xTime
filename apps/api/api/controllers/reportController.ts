@@ -3,6 +3,7 @@ import { Response } from 'express';
 import { AuthRequest } from '../middlewares/authMiddleware.js';
 import { BiometricEvent } from '../models/BiometricEvent.js';
 import { CompanyProfile } from '../models/CompanyProfile.js';
+import { Company } from '../models/Company.js';
 import { Department } from '../models/Department.js';
 import { getManagedUserIds, isManagerResponsibleForUser } from '../utils/leadership.js';
 import { EmployeeRequest } from '../models/EmployeeRequest.js';
@@ -16,13 +17,15 @@ import { PayrollAbsenceSettlement } from '../models/PayrollAbsenceSettlement.js'
 import { applyPayrollAbsenceSettlement } from '../services/PayrollAbsenceCalculator.js';
 import { BankHoursCompensation } from '../models/BankHoursCompensation.js';
 import { bankHoursLeaveEffect, bankHoursLeaveView, entryAfterBankHoursLeave, bankHoursToday, shiftBankHoursDate, reservedBankHours, type BankHoursLeave } from '../services/BankHoursCompensation.js';
-import { assertPeriodOpen } from '../utils/monthlyClosing.js';
+import { assertPeriodOpen, getClosingPeriodBounds } from '../utils/monthlyClosing.js';
 import { sequelize } from '../config/database.js';
 import { z } from 'zod';
 import { dateOnlySchema } from '../validation/dateOnly.js';
 import { AuditService } from '../services/AuditService.js';
 import { AttendanceService } from '../services/AttendanceService.js';
 import { ReportPeriodValidationError, resolveReportPeriod } from '../utils/reportPeriod.js';
+import { UserScheduleVersion } from '../models/UserScheduleVersion.js';
+import { loadScheduleVersions, resolveScheduleForDate, scheduleForDate } from '../services/UserScheduleService.js';
 
 const REPORT_QUERY_BATCH_SIZE = 500;
 
@@ -430,12 +433,66 @@ const getNightMinutesBetween = (startValue: Date | string | null, endValue: Date
   return totalMinutes;
 };
 
+type AttendanceDay = {
+  date: string; entryTime: string | null; exitTime: string | null;
+  workedMinutes: number; requiredMinutes: number; expectedMinutes: number;
+  balanceMinutes: number; rawBalanceMinutes: number; payrollSettledMinutes: number;
+  compensatedMinutes: number; scheduledCompensationMinutes: number; compensations: BankHoursLeave[];
+  hasCompleteJourney: boolean; nightMinutes: number; lateMinutes: number;
+  isHoliday: boolean; holidayType: 'paid' | 'unpaid' | null;
+  isJustifiedAbsence: boolean; isAbsence: boolean; completeDay: boolean; incompleteDay: boolean;
+};
+
+const summarizeAttendanceDays = (dailyBalances: AttendanceDay[]) => {
+  const monthlyMap = new Map<string, {
+    month: string; workedMinutes: number; requiredMinutes: number; expectedMinutes: number; balanceMinutes: number;
+    payrollSettledMinutes: number; compensatedMinutes: number; overtimeMinutes: number; deficitMinutes: number;
+    nightMinutes: number; holidayWorkedMinutes: number; absenceDays: number; justifiedDays: number;
+  }>();
+  for (const day of dailyBalances) {
+    const month = getMonthKey(day.date);
+    const bucket = monthlyMap.get(month) ?? { month, workedMinutes: 0, requiredMinutes: 0, expectedMinutes: 0,
+      balanceMinutes: 0, payrollSettledMinutes: 0, compensatedMinutes: 0, overtimeMinutes: 0, deficitMinutes: 0,
+      nightMinutes: 0, holidayWorkedMinutes: 0, absenceDays: 0, justifiedDays: 0 };
+    const attendanceBalance = day.balanceMinutes + day.compensatedMinutes;
+    bucket.workedMinutes += day.workedMinutes;
+    bucket.requiredMinutes += day.requiredMinutes;
+    bucket.expectedMinutes += day.expectedMinutes;
+    bucket.balanceMinutes += day.balanceMinutes;
+    bucket.payrollSettledMinutes += day.payrollSettledMinutes;
+    bucket.compensatedMinutes += day.compensatedMinutes;
+    bucket.overtimeMinutes += Math.max(attendanceBalance, 0);
+    bucket.deficitMinutes += Math.max(-attendanceBalance, 0);
+    bucket.nightMinutes += day.nightMinutes;
+    bucket.holidayWorkedMinutes += day.isHoliday ? day.workedMinutes : 0;
+    bucket.absenceDays += Number(day.isAbsence);
+    bucket.justifiedDays += Number(day.isJustifiedAbsence);
+    monthlyMap.set(month, bucket);
+  }
+  const sum = (field: 'workedMinutes' | 'requiredMinutes' | 'expectedMinutes' | 'balanceMinutes' | 'rawBalanceMinutes' | 'payrollSettledMinutes' | 'compensatedMinutes' | 'nightMinutes' | 'lateMinutes') => dailyBalances.reduce((total, day) => total + day[field], 0);
+  const months = [...monthlyMap.values()];
+  return {
+    workedMinutesTotal: sum('workedMinutes'), requiredMinutesTotal: sum('requiredMinutes'), expectedMinutesTotal: sum('expectedMinutes'),
+    balanceMinutesTotal: sum('balanceMinutes'), rawBalanceMinutesTotal: sum('rawBalanceMinutes'), payrollSettledMinutesTotal: sum('payrollSettledMinutes'),
+    compensatedMinutesTotal: sum('compensatedMinutes'), overtimeMinutes: months.reduce((total, month) => total + month.overtimeMinutes, 0),
+    deficitMinutes: months.reduce((total, month) => total + month.deficitMinutes, 0), nightMinutesTotal: sum('nightMinutes'),
+    holidayWorkedMinutes: months.reduce((total, month) => total + month.holidayWorkedMinutes, 0),
+    completeDays: dailyBalances.filter(day => day.completeDay).length, incompleteDays: dailyBalances.filter(day => day.incompleteDay).length,
+    absenceDays: dailyBalances.filter(day => day.isAbsence).length, justifiedDays: dailyBalances.filter(day => day.isJustifiedAbsence).length,
+    lateMinutesTotal: sum('lateMinutes'), dailyBalances,
+    latestDailyBalance: dailyBalances.find(day => day.date === getDateKey(new Date())) ?? null,
+    monthlyBreakdown: months.sort((a, b) => a.month.localeCompare(b.month)),
+  };
+};
+
 export const buildAttendanceMetrics = (
   records: TimeRecord[],
   schedule: WorkSchedule | null | undefined,
   options: {
     start: Date;
     end: Date;
+    scheduleVersions?: UserScheduleVersion[];
+    frozenDays?: Map<string, AttendanceDay>;
     holidayDates: Set<string>;
     unpaidHolidayDates?: Set<string>;
     allHolidayDates?: Set<string>;
@@ -462,36 +519,9 @@ export const buildAttendanceMetrics = (
     recordsByDate.set(key, bucket);
   }
 
-  const scheduleSummary = getScheduleSummary(schedule);
-  const requiredMinutesPerDay = scheduleSummary?.daily_workload_minutes ?? 0;
-  const workDays = scheduleSummary?.work_days ?? [1, 2, 3, 4, 5];
-  let workedMinutesTotal = 0;
-  let overtimeMinutes = 0;
-  let deficitMinutes = 0;
-  let completeDays = 0;
-  let incompleteDays = 0;
-  let nightMinutesTotal = 0;
-  let holidayWorkedMinutes = 0;
-  let absenceDays = 0;
-  let justifiedDays = 0;
-  let lateMinutesTotal = 0;
-  const monthlyMap = new Map<string, {
-    month: string;
-    compensatedMinutes: number;
-    payrollSettledMinutes: number;
-    workedMinutes: number;
-    requiredMinutes: number;
-    expectedMinutes: number;
-    balanceMinutes: number;
-    overtimeMinutes: number;
-    deficitMinutes: number;
-    nightMinutes: number;
-    holidayWorkedMinutes: number;
-    absenceDays: number;
-    justifiedDays: number;
-  }>();
-
-  const dailyBalances = getDateKeysInRange(options.start, options.end).map((date) => {
+  const dailyBalances: AttendanceDay[] = getDateKeysInRange(options.start, options.end).map((date) => {
+      const frozen = options.frozenDays?.get(date);
+      if (frozen) return frozen;
       if (isDateBeforeHire(date, options.hireDate) || isDateOutsideEmployment(date, options.nonWorkingFromDate)) {
         return {
           date,
@@ -502,7 +532,8 @@ export const buildAttendanceMetrics = (
           expectedMinutes: 0,
           balanceMinutes: 0,
           rawBalanceMinutes: 0,
-          payrollSettledMinutes: 0,
+          payrollSettledMinutes: 0, compensatedMinutes: 0, scheduledCompensationMinutes: 0, compensations: [],
+          lateMinutes: 0, completeDay: false, incompleteDay: false,
           hasCompleteJourney: false,
           nightMinutes: 0,
           isHoliday: false,
@@ -512,11 +543,15 @@ export const buildAttendanceMetrics = (
         };
       }
 
+      const daySchedule = resolveScheduleForDate(schedule, options.scheduleVersions, date);
+      const scheduleSummary = getScheduleSummary(daySchedule);
+      const requiredMinutesPerDay = scheduleSummary?.daily_workload_minutes ?? 0;
+      const workDays = scheduleSummary?.work_days ?? [1, 2, 3, 4, 5];
       const compensations = options.bankHoursLeavesByDate?.get(date) ?? [];
       const scheduledCompensationMinutes = compensations.reduce((sum, row) => sum + row.minutes, 0);
       const { compensatedMinutes } = bankHoursLeaveEffect(date, scheduledCompensationMinutes);
       const dayRecords = recordsByDate.get(date) ?? [];
-      const { workedMinutes, hasCompleteJourney, entryTime, exitTime } = getWorkedMinutesForDay(dayRecords, schedule, {
+      const { workedMinutes, hasCompleteJourney, entryTime, exitTime } = getWorkedMinutesForDay(dayRecords, daySchedule, {
         lunchToleranceMinutes: options.lunchToleranceMinutes,
         justifiedExitTime: options.partialAbsenceStartTimeByDate?.get(date),
       });
@@ -539,14 +574,13 @@ export const buildAttendanceMetrics = (
       const isExternalWork = options.externalWorkDates?.has(date) ?? false;
       const expectedMinutes = requiresWorkday ? expectedMinutesForDay : 0;
       let lateMinutes = 0;
-      if (entryTime && schedule?.entry_time && !isExternalWork) {
+      if (entryTime && daySchedule?.entry_time && !isExternalWork) {
         lateMinutes = getLateMinutes({
-          scheduleEntryTime: entryAfterBankHoursLeave(String(schedule.entry_time), compensations),
+          scheduleEntryTime: entryAfterBankHoursLeave(String(daySchedule.entry_time), compensations),
           actualEntryTime: entryTime,
           lateToleranceMinutes: options.lateToleranceMinutes,
         });
       }
-      lateMinutesTotal += lateMinutes;
 
       let requiredMinutes = Math.max(expectedMinutes - compensatedMinutes, 0);
       
@@ -579,7 +613,6 @@ export const buildAttendanceMetrics = (
 
       const isUnpaidHoliday = options.unpaidHolidayDates?.has(date) ?? false;
       const isAbsence = dayRecords.length === 0 && requiredMinutes > 0 && !isExternalWork && !isUnpaidHoliday;
-      const isJustifiedAbsence = options.justifiedAbsenceDates.has(date) || partialAbsenceMinutes > 0 || scheduledCompensationMinutes > 0;
       const { balanceMinutes: attendanceBalance, rawBalanceMinutes, payrollSettledMinutes } = applyPayrollAbsenceSettlement(
         finalWorkedMinutes - requiredMinutes,
         isAbsence && !scheduledCompensationMinutes,
@@ -588,63 +621,7 @@ export const buildAttendanceMetrics = (
       const balanceMinutes = attendanceBalance - compensatedMinutes;
       const nightMinutes = getNightMinutesBetween(entryTime, exitTime, options.nightShiftStart, options.nightShiftEnd);
       
-      const monthKey = getMonthKey(date);
-      const monthBucket = monthlyMap.get(monthKey) ?? {
-        month: monthKey,
-        compensatedMinutes: 0,
-        payrollSettledMinutes: 0,
-        workedMinutes: 0,
-        requiredMinutes: 0,
-        expectedMinutes: 0,
-        balanceMinutes: 0,
-        overtimeMinutes: 0,
-        deficitMinutes: 0,
-        nightMinutes: 0,
-        holidayWorkedMinutes: 0,
-        absenceDays: 0,
-        justifiedDays: 0,
-      };
-
-      workedMinutesTotal += finalWorkedMinutes;
-      nightMinutesTotal += nightMinutes;
-      monthBucket.workedMinutes += finalWorkedMinutes;
-      monthBucket.requiredMinutes += requiredMinutes;
-      monthBucket.expectedMinutes += expectedMinutes;
-      monthBucket.nightMinutes += nightMinutes;
-
       const isHolidayAny = options.allHolidayDates?.has(date) ?? options.holidayDates.has(date);
-
-      if (dayRecords.length === 0 && requiredMinutes > 0 && !isExternalWork && !isUnpaidHoliday) {
-        absenceDays += 1;
-        monthBucket.absenceDays += 1;
-      }
-
-      if (options.justifiedAbsenceDates.has(date) || partialAbsenceMinutes > 0 || scheduledCompensationMinutes > 0) {
-        justifiedDays += 1;
-        monthBucket.justifiedDays += 1;
-      }
-
-      if (isHolidayAny && finalWorkedMinutes > 0) {
-        holidayWorkedMinutes += finalWorkedMinutes;
-        monthBucket.holidayWorkedMinutes += finalWorkedMinutes;
-      }
-
-      if ((dayRecords.length > 0 && hasCompleteJourney) || (isExternalWork && date <= todayStr)) {
-        completeDays += 1;
-      } else if (dayRecords.length > 0) {
-        incompleteDays += 1;
-      }
-      if (attendanceBalance > 0) {
-        overtimeMinutes += attendanceBalance;
-        monthBucket.overtimeMinutes += attendanceBalance;
-      } else if (attendanceBalance < 0) {
-        deficitMinutes += Math.abs(attendanceBalance);
-        monthBucket.deficitMinutes += Math.abs(attendanceBalance);
-      }
-      monthBucket.balanceMinutes += balanceMinutes;
-      monthBucket.payrollSettledMinutes += payrollSettledMinutes;
-      monthBucket.compensatedMinutes += compensatedMinutes;
-      monthlyMap.set(monthKey, monthBucket);
 
       return {
         date,
@@ -657,7 +634,9 @@ export const buildAttendanceMetrics = (
         rawBalanceMinutes,
         payrollSettledMinutes, compensatedMinutes, scheduledCompensationMinutes, compensations,
         hasCompleteJourney: hasCompleteJourney || (isExternalWork && date <= todayStr),
-        nightMinutes,
+        nightMinutes, lateMinutes,
+        completeDay: (dayRecords.length > 0 && hasCompleteJourney) || (isExternalWork && date <= todayStr),
+        incompleteDay: dayRecords.length > 0 && !hasCompleteJourney && !(isExternalWork && date <= todayStr),
         isHoliday: isHolidayAny,
         holidayType: isHolidayAny ? (isUnpaidHoliday ? 'unpaid' as const : 'paid' as const) : null,
         isJustifiedAbsence: options.justifiedAbsenceDates.has(date) || partialAbsenceMinutes > 0 || scheduledCompensationMinutes > 0,
@@ -665,27 +644,7 @@ export const buildAttendanceMetrics = (
       };
     });
 
-  return {
-    workedMinutesTotal,
-    rawBalanceMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.rawBalanceMinutes, 0),
-    payrollSettledMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.payrollSettledMinutes, 0),
-    compensatedMinutesTotal: dailyBalances.reduce((sum, item) => sum + (item.compensatedMinutes ?? 0), 0),
-    requiredMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.requiredMinutes, 0),
-    expectedMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.expectedMinutes, 0),
-    balanceMinutesTotal: dailyBalances.reduce((sum, item) => sum + item.balanceMinutes, 0),
-    overtimeMinutes,
-    deficitMinutes,
-    nightMinutesTotal,
-    holidayWorkedMinutes,
-    completeDays,
-    incompleteDays,
-    absenceDays,
-    justifiedDays,
-    lateMinutesTotal,
-    dailyBalances,
-    latestDailyBalance: [...dailyBalances].reverse().find((item) => item.date === getDateKey(new Date())) ?? null,
-    monthlyBreakdown: Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month)),
-  };
+  return summarizeAttendanceDays(dailyBalances);
 };
 
 const buildDailyTimeline = (
@@ -858,6 +817,7 @@ const getScopedUsers = async (req: AuthRequest, departmentId?: number | null, us
     order: [['name', 'ASC']],
   }) as Array<User & { department?: Department | null; manager?: User | null; schedule?: WorkSchedule | null }>;
 
+  await loadScheduleVersions(users);
   if (requester.role === 'manager') {
     const managedIds = new Set(await getManagedUserIds(requester.id, null, 'view_reports'));
     return users.filter(user => managedIds.has(user.id));
@@ -899,11 +859,12 @@ const getScopedUser = async (req: AuthRequest, userId: number) => {
     if (!await isManagerResponsibleForUser(requester.id, null, user, 'view_reports')) return null;
   }
 
+  await loadScheduleVersions([user]);
   return user;
 };
 
 const getReportingContext = async (userIds: number[], start: Date, end: Date, transaction?: Transaction) => {
-  const [companyProfile, holidays, approvedRequests, payrollSettlements, bankHoursLeaves] = await Promise.all([
+  const [companyProfile, holidays, approvedRequests, payrollSettlements, bankHoursLeaves, closedPeriods] = await Promise.all([
     CompanyProfile.findOne({ transaction }),
     Holiday.findAll({
       transaction,
@@ -931,8 +892,19 @@ const getReportingContext = async (userIds: number[], start: Date, end: Date, tr
       absence_date: { [Op.between]: [getDateKey(start), getDateKey(end)] },
     } }),
     BankHoursCompensation.findAll({ transaction, where: { user_id: { [Op.in]: userIds }, reversed_at: null, leave_date: { [Op.between]: [getDateKey(start), getDateKey(end)] } } }),
+    MonthlyClosing.findAll({ transaction, where: { status: 'closed', period_start: { [Op.lte]: getDateKey(end) }, period_end: { [Op.gte]: getDateKey(start) } } }),
   ]);
 
+  const frozenDaysByUser = new Map<number, Map<string, AttendanceDay>>();
+  for (const closing of closedPeriods) {
+    const snapshot = closing.snapshot as { employeeDailyBalances?: Array<{ userId: number; days: AttendanceDay[] }> } | null;
+    for (const employee of snapshot?.employeeDailyBalances ?? []) {
+      if (!userIds.includes(employee.userId)) continue;
+      const days = frozenDaysByUser.get(employee.userId) ?? new Map<string, AttendanceDay>();
+      for (const day of employee.days) if (day.date >= getDateKey(start) && day.date <= getDateKey(end)) days.set(day.date, day);
+      frozenDaysByUser.set(employee.userId, days);
+    }
+  }
   const bankHoursLeavesByUser = new Map<number, Map<string, BankHoursLeave[]>>();
   for (const row of bankHoursLeaves) {
     const dates = bankHoursLeavesByUser.get(row.user_id) ?? new Map<string, BankHoursLeave[]>();
@@ -995,14 +967,15 @@ const getReportingContext = async (userIds: number[], start: Date, end: Date, tr
     partialAbsenceMinutesByUser,
     partialAbsenceStartTimeByUser,
     externalWorkByUser,
-    payrollSettlementsByUser, bankHoursLeavesByUser,
+    payrollSettlementsByUser, bankHoursLeavesByUser, frozenDaysByUser,
   };
 };
 
-const getUsersForMonthlyClosing = async () => {
-  return (await User.findAll({
-    where: { status: 'active', requires_time_tracking: true },
-    attributes: ['id', 'name', 'registration_number', 'department_id', 'manager_id', 'hire_date'],
+const getUsersForMonthlyClosing = async (transaction?: Transaction) => {
+  const users = (await User.findAll({
+    transaction, lock: transaction?.LOCK.UPDATE,
+    where: { status: { [Op.ne]: 'inactive' }, requires_time_tracking: true },
+    attributes: ['id', 'name', 'registration_number', 'department_id', 'manager_id', 'hire_date', 'status', 'suspension_start_date'],
     include: [
       { model: Department, as: 'department', attributes: ['id', 'name'], required: false },
       { model: User, as: 'manager', attributes: ['id', 'name'], required: false },
@@ -1010,37 +983,44 @@ const getUsersForMonthlyClosing = async () => {
     ],
     order: [['name', 'ASC']],
   })) as Array<User & { department?: Department | null; manager?: User | null; schedule?: WorkSchedule | null }>;
+  await loadScheduleVersions(users, transaction);
+  return users;
 };
 
-const buildMonthlyClosingSnapshot = async (periodMonth: string) => {
-  const bounds = getMonthBounds(periodMonth);
+const formatClosingLabel = (key: string) => `${formatMonthLabel(key.slice(0, 7))}${key.endsWith('-Q1') ? ' · 1ª quinzena' : key.endsWith('-Q2') ? ' · 2ª quinzena' : ''}`;
+
+const buildMonthlyClosingSnapshot = async (periodMonth: string, transaction?: Transaction) => {
+  const bounds = getClosingPeriodBounds(periodMonth);
   if (!bounds) {
     throw new Error('Competência inválida. Use o formato AAAA-MM.');
   }
 
-  const users = await getUsersForMonthlyClosing();
+  const users = await getUsersForMonthlyClosing(transaction);
   const userIds = users.map((user) => user.id);
 
   if (!userIds.length) {
     return {
       periodMonth,
-      periodLabel: formatMonthLabel(periodMonth),
+      periodLabel: formatClosingLabel(periodMonth),
       periodStart: getDateKey(bounds.start),
       periodEnd: getDateKey(bounds.end),
       totalEmployees: 0,
       bankHours: createEmptyAttendanceMetrics(),
+      employeeDailyBalances: [] as Array<{ userId: number; days: AttendanceDay[] }>,
+      snapshotVersion: 2,
     };
   }
 
   const [records, reportingContext] = await Promise.all([
     TimeRecord.findAll({
+      transaction,
       where: {
         user_id: { [Op.in]: userIds },
         record_time: { [Op.between]: [bounds.start, bounds.end] },
       },
       order: [['record_time', 'ASC']],
     }),
-    getReportingContext(userIds, bounds.start, bounds.end),
+    getReportingContext(userIds, bounds.start, bounds.end, transaction),
   ]);
 
   const recordsByUser = new Map<number, TimeRecord[]>();
@@ -1055,8 +1035,10 @@ const buildMonthlyClosingSnapshot = async (periodMonth: string) => {
   const lateToleranceMinutes = Number(reportingContext.companyProfile?.late_tolerance_minutes ?? 5);
   const lunchToleranceMinutes = Number(reportingContext.companyProfile?.lunch_tolerance_minutes ?? 10);
 
+  const employeeDailyBalances: Array<{ userId: number; days: AttendanceDay[] }> = [];
   const bankHours = users.reduce((acc, user) => {
     const metrics = buildAttendanceMetrics(recordsByUser.get(user.id) ?? [], user.schedule, {
+      scheduleVersions: user.schedule_versions,
         start: bounds.start,
         end: bounds.end,
         holidayDates: reportingContext.holidayDates,
@@ -1068,6 +1050,7 @@ const buildMonthlyClosingSnapshot = async (periodMonth: string) => {
         externalWorkDates: reportingContext.externalWorkByUser.get(user.id) ?? new Set<string>(),
         payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(user.id),
         bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(user.id),
+        frozenDays: reportingContext.frozenDaysByUser.get(user.id),
         nightShiftStart,
         nightShiftEnd,
         lateToleranceMinutes,
@@ -1076,6 +1059,7 @@ const buildMonthlyClosingSnapshot = async (periodMonth: string) => {
         nonWorkingFromDate: getNonWorkingFromDate(user),
       });
 
+    employeeDailyBalances.push({ userId: user.id, days: metrics.dailyBalances });
     acc.workedMinutesTotal += metrics.workedMinutesTotal;
     acc.requiredMinutesTotal += metrics.requiredMinutesTotal;
     acc.expectedMinutesTotal += metrics.expectedMinutesTotal;
@@ -1103,11 +1087,13 @@ const buildMonthlyClosingSnapshot = async (periodMonth: string) => {
 
   return {
     periodMonth,
-    periodLabel: formatMonthLabel(periodMonth),
+    periodLabel: formatClosingLabel(periodMonth),
     periodStart: getDateKey(bounds.start),
     periodEnd: getDateKey(bounds.end),
     totalEmployees: users.length,
     bankHours,
+    employeeDailyBalances,
+    snapshotVersion: 2,
   };
 };
 
@@ -1116,13 +1102,15 @@ const serializeMonthlyClosing = (
   fallbackPeriodMonth?: string
 ) => {
   const periodMonth = record?.period_month ?? fallbackPeriodMonth ?? '';
+  const bounds = getClosingPeriodBounds(periodMonth);
+  const { employeeDailyBalances: _privateDays, ...publicSnapshot } = (record?.snapshot ?? {}) as Record<string, unknown>;
 
   return {
     id: record?.id ?? null,
     periodMonth,
-    periodLabel: formatMonthLabel(periodMonth),
-    periodStart: record?.period_start ?? `${periodMonth}-01`,
-    periodEnd: record?.period_end ?? `${periodMonth}-01`,
+    periodLabel: formatClosingLabel(periodMonth),
+    periodStart: record?.period_start ?? (bounds ? getDateKey(bounds.start) : ''),
+    periodEnd: record?.period_end ?? (bounds ? getDateKey(bounds.end) : ''),
     status: record?.status ?? 'open',
     notes: record?.notes ?? null,
     reopenReason: record?.reopen_reason ?? null,
@@ -1130,7 +1118,7 @@ const serializeMonthlyClosing = (
     closedByName: record?.closedByUser?.name ?? null,
     reopenedAt: record?.reopened_at ?? null,
     reopenedByName: record?.reopenedByUser?.name ?? null,
-    snapshot: (record?.snapshot as Record<string, unknown> | null) ?? null,
+    snapshot: record?.snapshot ? publicSnapshot : null,
   };
 };
 
@@ -1359,6 +1347,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
     const biometricFailures = biometricEvents.filter((event) => event.event_type === 'verification_failure').length;
     const bankHours = users.reduce((acc, user) => {
       const metrics = buildAttendanceMetrics(periodRecordsByUser.get(user.id) ?? [], user.schedule, {
+      scheduleVersions: user.schedule_versions,
         start,
         end,
         holidayDates: reportingContext.holidayDates,
@@ -1370,6 +1359,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
         externalWorkDates: reportingContext.externalWorkByUser.get(user.id) ?? new Set<string>(),
         payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(user.id),
         bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(user.id),
+        frozenDays: reportingContext.frozenDaysByUser.get(user.id),
         nightShiftStart,
         nightShiftEnd,
         lateToleranceMinutes,
@@ -1750,6 +1740,7 @@ export const getCumulativeBankHours = async (req: AuthRequest, res: Response) =>
     ]);
 
     const metrics = buildAttendanceMetrics(records, user.schedule, {
+      scheduleVersions: user.schedule_versions,
       start,
       end,
       holidayDates: reportingContext.holidayDates,
@@ -1761,6 +1752,7 @@ export const getCumulativeBankHours = async (req: AuthRequest, res: Response) =>
       externalWorkDates: reportingContext.externalWorkByUser.get(user.id) ?? new Set<string>(),
       payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(user.id),
       bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(user.id),
+        frozenDays: reportingContext.frozenDaysByUser.get(user.id),
       nightShiftStart: reportingContext.companyProfile?.night_shift_start ?? '22:00',
       nightShiftEnd: reportingContext.companyProfile?.night_shift_end ?? '05:00',
       lateToleranceMinutes: Number(reportingContext.companyProfile?.late_tolerance_minutes ?? 5),
@@ -1813,6 +1805,7 @@ const getBankLeaveUser = async (req: AuthRequest, userId: number, manage = false
   }) as BankLeaveUser | null;
   if (user && req.user.role === 'manager' && (manage || user.id !== req.user.id)
     && !await isManagerResponsibleForUser(req.user.id, null, user, manage ? 'approve_requests' : 'view_reports')) return null;
+  if (user) await loadScheduleVersions([user]);
   return user;
 };
 
@@ -1825,12 +1818,14 @@ const cumulativeMetricsForLeave = async (user: BankLeaveUser, endKey: string, tr
     getReportingContext([user.id], start, end, transaction),
   ]);
   return buildAttendanceMetrics(records, user.schedule, {
+      scheduleVersions: user.schedule_versions,
     start, end, holidayDates: context.holidayDates, unpaidHolidayDates: context.unpaidHolidayDates, allHolidayDates: context.allHolidayDates,
     justifiedAbsenceDates: context.justifiedAbsencesByUser.get(user.id) ?? new Set(),
     partialAbsenceMinutesByDate: context.partialAbsenceMinutesByUser.get(user.id),
     partialAbsenceStartTimeByDate: context.partialAbsenceStartTimeByUser.get(user.id),
     externalWorkDates: context.externalWorkByUser.get(user.id), payrollSettlementsByDate: context.payrollSettlementsByUser.get(user.id),
     bankHoursLeavesByDate: context.bankHoursLeavesByUser.get(user.id),
+    frozenDays: context.frozenDaysByUser.get(user.id),
     nightShiftStart: context.companyProfile?.night_shift_start ?? '22:00', nightShiftEnd: context.companyProfile?.night_shift_end ?? '05:00',
     lateToleranceMinutes: context.companyProfile?.late_tolerance_minutes ?? 5, lunchToleranceMinutes: context.companyProfile?.lunch_tolerance_minutes ?? 10,
     hireDate: user.hire_date, nonWorkingFromDate: getNonWorkingFromDate(user),
@@ -1838,6 +1833,7 @@ const cumulativeMetricsForLeave = async (user: BankLeaveUser, endKey: string, tr
 };
 
 const previewBankLeave = async (user: BankLeaveUser, payload: z.infer<typeof bankLeaveInput>, transaction?: Transaction) => {
+  await loadScheduleVersions([user], transaction);
   const today = bankHoursToday();
   if (payload.mode === 'full_day' && (payload.start_time || payload.end_time)) throw bankLeaveConflict('A folga integral não utiliza um intervalo de horas.');
   if (payload.leave_date > shiftBankHoursDate(today, 365)) throw bankLeaveConflict('Agende a compensação em até um ano.');
@@ -1845,7 +1841,7 @@ const previewBankLeave = async (user: BankLeaveUser, payload: z.infer<typeof ban
     throw bankLeaveConflict('A data está fora do período de trabalho deste colaborador.');
   }
   await assertPeriodOpen(payload.leave_date, 'registrar ou alterar folgas compensatórias', transaction);
-  const schedule = getScheduleSummary(user.schedule);
+  const schedule = getScheduleSummary(scheduleForDate(user, payload.leave_date));
   const weekday = getWeekday(payload.leave_date);
   const custom = schedule?.custom_workload?.[weekday];
   const scheduledMinutes = typeof custom === 'number' ? custom : schedule?.work_days.includes(weekday) ? schedule.daily_workload_minutes : 0;
@@ -2055,10 +2051,12 @@ export const createPayrollAbsenceSettlement = async (req: AuthRequest, res: Resp
         PayrollAbsenceSettlement.findAll({ where: { user_id: user.id, absence_date: payload.absence_date, reversed_at: null }, transaction }),
       ]);
       const day = buildAttendanceMetrics(records, user.schedule, {
+      scheduleVersions: user.schedule_versions,
         start, end, holidayDates: context.holidayDates, unpaidHolidayDates: context.unpaidHolidayDates,
         justifiedAbsenceDates: context.justifiedAbsencesByUser.get(user.id) ?? new Set(),
         partialAbsenceMinutesByDate: context.partialAbsenceMinutesByUser.get(user.id),
         bankHoursLeavesByDate: context.bankHoursLeavesByUser.get(user.id),
+    frozenDays: context.frozenDaysByUser.get(user.id),
         externalWorkDates: context.externalWorkByUser.get(user.id),
         nightShiftStart: '22:00', nightShiftEnd: '05:00', lateToleranceMinutes: 0, lunchToleranceMinutes: 0,
         hireDate: user.hire_date, nonWorkingFromDate: getNonWorkingFromDate(user),
@@ -2229,7 +2227,7 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
              : reportingContext.unpaidHolidayDates.has(dateKey)
                ? 'unpaid' as const
                : null,
-           ...buildDailyTimeline(dateKey, dayRecords, user.schedule, { 
+           ...buildDailyTimeline(dateKey, dayRecords, scheduleForDate(user, dateKey), { 
              lunchToleranceMinutes, 
              lateToleranceMinutes,
              isHoliday: reportingContext.holidayDates.has(dateKey),
@@ -2244,6 +2242,7 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
       });
 
       const bankHours = buildAttendanceMetrics(userRecords, user.schedule, {
+      scheduleVersions: user.schedule_versions,
         start,
         end,
         holidayDates: reportingContext.holidayDates,
@@ -2255,6 +2254,7 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
         externalWorkDates: reportingContext.externalWorkByUser.get(user.id) ?? new Set<string>(),
         payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(user.id),
         bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(user.id),
+        frozenDays: reportingContext.frozenDaysByUser.get(user.id),
         nightShiftStart,
         nightShiftEnd,
         lateToleranceMinutes,
@@ -2273,6 +2273,8 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
           scheduledCompensationMinutes: balance.scheduledCompensationMinutes ?? 0,
           compensations: balance.compensations ?? [],
           requiredMinutes: balance.requiredMinutes,
+          expectedMinutes: balance.expectedMinutes,
+          workedMinutes: balance.workedMinutes,
         });
       }
       const todayBalance = balanceByDate.get(bankHoursToday());
@@ -2338,7 +2340,7 @@ export const getDailySheetReport = async (req: AuthRequest, res: Response) => {
     }
 
     const { date, start, end } = getDayBoundsForDate(typeof req.query.date === 'string' ? req.query.date : undefined);
-    const schedule = getScheduleSummary(scopedUser.schedule);
+    const schedule = getScheduleSummary(scheduleForDate(scopedUser, date));
     const reportingContext = await getReportingContext([scopedUser.id], start, end);
     const nightShiftStart = reportingContext.companyProfile?.night_shift_start ?? '22:00';
     const nightShiftEnd = reportingContext.companyProfile?.night_shift_end ?? '05:00';
@@ -2368,7 +2370,7 @@ export const getDailySheetReport = async (req: AuthRequest, res: Response) => {
     const partialAbsenceStartTime = reportingContext.partialAbsenceStartTimeByUser.get(scopedUser.id)?.get(date) ?? null;
     const isExternalWork = (reportingContext.externalWorkByUser.get(scopedUser.id) ?? new Set()).has(date);
 
-    const dailyTimeline = buildDailyTimeline(date, calculationRecords, scopedUser.schedule, {
+    const dailyTimeline = buildDailyTimeline(date, calculationRecords, scheduleForDate(scopedUser, date), {
       lunchToleranceMinutes, 
       lateToleranceMinutes,
       isHoliday: reportingContext.holidayDates.has(date),
@@ -2379,7 +2381,7 @@ export const getDailySheetReport = async (req: AuthRequest, res: Response) => {
       hireDate: scopedUser.hire_date,
       nonWorkingFromDate: getNonWorkingFromDate(scopedUser),
     });
-    const workedSummary = getWorkedMinutesForDay(calculationRecords, scopedUser.schedule, {
+    const workedSummary = getWorkedMinutesForDay(calculationRecords, scheduleForDate(scopedUser, date), {
       lunchToleranceMinutes,
       justifiedExitTime: partialAbsenceStartTime,
     });
@@ -2402,10 +2404,12 @@ export const getDailySheetReport = async (req: AuthRequest, res: Response) => {
     });
     
     const dayBalance = buildAttendanceMetrics(dayRecords, scopedUser.schedule, {
+      scheduleVersions: scopedUser.schedule_versions,
       start, end, holidayDates: reportingContext.holidayDates, unpaidHolidayDates: reportingContext.unpaidHolidayDates, allHolidayDates: reportingContext.allHolidayDates,
       justifiedAbsenceDates: justifiedDates, partialAbsenceMinutesByDate: reportingContext.partialAbsenceMinutesByUser.get(scopedUser.id),
       partialAbsenceStartTimeByDate: reportingContext.partialAbsenceStartTimeByUser.get(scopedUser.id), externalWorkDates: reportingContext.externalWorkByUser.get(scopedUser.id),
       payrollSettlementsByDate: reportingContext.payrollSettlementsByUser.get(scopedUser.id), bankHoursLeavesByDate: reportingContext.bankHoursLeavesByUser.get(scopedUser.id),
+        frozenDays: reportingContext.frozenDaysByUser.get(scopedUser.id),
       nightShiftStart, nightShiftEnd, lateToleranceMinutes, lunchToleranceMinutes, hireDate: scopedUser.hire_date, nonWorkingFromDate: getNonWorkingFromDate(scopedUser),
     }).dailyBalances[0];
     const requiredMinutes = dayBalance?.requiredMinutes ?? dailyTimeline.requiredMinutes ?? (requiresWorkday ? expectedMinutesForDay : 0);
@@ -2459,14 +2463,14 @@ export const getDailySheetReport = async (req: AuthRequest, res: Response) => {
         schedule,
         summary: {
           status: dailyTimeline.status,
-          workedMinutes: dailyTimeline.workedMinutes,
+          workedMinutes: dayBalance?.workedMinutes ?? dailyTimeline.workedMinutes,
           requiredMinutes,
           ...settlementBalance,
-          lateMinutes,
-          nightMinutes,
-          holidayWorkedMinutes: reportingContext.allHolidayDates.has(date) ? workedSummary.workedMinutes : 0,
-          isHoliday: reportingContext.allHolidayDates.has(date),
-          isJustifiedAbsence: !isBeforeHire && !isOutsideEmployment && (justifiedDates.has(date) || partialAbsenceMinutes > 0 || (dayBalance?.scheduledCompensationMinutes ?? 0) > 0),
+          lateMinutes: dayBalance?.lateMinutes ?? lateMinutes,
+          nightMinutes: dayBalance?.nightMinutes ?? nightMinutes,
+          holidayWorkedMinutes: dayBalance?.isHoliday ? dayBalance.workedMinutes : 0,
+          isHoliday: dayBalance?.isHoliday ?? reportingContext.allHolidayDates.has(date),
+          isJustifiedAbsence: dayBalance?.isJustifiedAbsence ?? (!isBeforeHire && !isOutsideEmployment && (justifiedDates.has(date) || partialAbsenceMinutes > 0)),
           recordCount: dailyTimeline.recordCount,
           hasCompleteJourney: workedSummary.hasCompleteJourney || dailyTimeline.status === 'complete',
           entryTime: dailyTimeline.entryTime,
@@ -2556,159 +2560,87 @@ export const getRemoteRecords = async (req: AuthRequest, res: Response) => {
   }
 };
 
+const closingError = (error: unknown, res: Response) => {
+  const status = (error as { statusCode?: number }).statusCode;
+  if (status === 409) return res.status(409).json({ success: false, error: (error as Error).message });
+  console.error('Closing period error:', error);
+  return res.status(500).json({ success: false, error: 'N\u00e3o foi poss\u00edvel processar o fechamento.' });
+};
+
 export const getMonthlyClosings = async (req: AuthRequest, res: Response) => {
   try {
-    const requester = req.user;
-    if (!requester || !['admin', 'manager'].includes(requester.role)) {
-      return res.status(403).json({ success: false, error: 'Acesso restrito ao RH administrativo.' });
-    }
-
+    if (!req.user || !['admin', 'manager'].includes(req.user.role)) return res.status(403).json({ success: false, error: 'Acesso restrito \u00e0 gest\u00e3o.' });
     const year = Math.max(2000, Math.min(2100, Number(req.query.year) || new Date().getFullYear()));
-    const periodMonths = Array.from({ length: 12 }, (_, index) => `${year}-${String(index + 1).padStart(2, '0')}`);
-    const closureRecords = (await MonthlyClosing.findAll({
-      where: {
-        period_month: { [Op.in]: periodMonths },
-      },
-      include: [
-        { model: User, as: 'closedByUser', attributes: ['id', 'name'], required: false },
-        { model: User, as: 'reopenedByUser', attributes: ['id', 'name'], required: false },
-      ],
-      order: [['period_month', 'DESC']],
-    })) as Array<MonthlyClosing & { closedByUser?: User | null; reopenedByUser?: User | null }>;
-
-    const recordMap = new Map(closureRecords.map((record) => [record.period_month, record]));
-    const now = new Date();
-    const currentPeriodMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-
-    return res.json({
-      success: true,
-      data: periodMonths
-        .slice()
-        .reverse()
-        .map((periodMonth) => {
-          const record = recordMap.get(periodMonth) ?? null;
-          return {
-            ...serializeMonthlyClosing(record, periodMonth),
-            isCurrentMonth: periodMonth === currentPeriodMonth,
-            canClose: periodMonth <= currentPeriodMonth && (!record || record.status === 'open'),
-            canReopen: Boolean(record && record.status === 'closed'),
-          };
-        }),
+    const months = Array.from({ length: 12 }, (_, index) => year + '-' + String(index + 1).padStart(2, '0'));
+    const cycle = req.query.cycle === 'fortnightly' ? 'fortnightly' : 'monthly';
+    const keys = cycle === 'monthly' ? months : months.flatMap(month => [month + '-Q1', month + '-Q2']);
+    const records = await MonthlyClosing.findAll({ where: { period_month: { [Op.like]: year + '-%' } },
+      include: [{ model: User, as: 'closedByUser', attributes: ['id', 'name'], required: false }, { model: User, as: 'reopenedByUser', attributes: ['id', 'name'], required: false }],
     });
-  } catch (error) {
-    console.error('Get monthly closings error:', error);
-    return res.status(500).json({ success: false, error: 'Erro ao consultar fechamentos mensais.' });
-  }
+    const byKey = new Map(records.map(record => [record.period_month, record]));
+    const today = bankHoursToday();
+    return res.json({ success: true, data: keys.reverse().map(key => {
+      const record = byKey.get(key) ?? null;
+      const bounds = getClosingPeriodBounds(key)!;
+      const blocked = records.find(other => other.status === 'closed' && other.period_month !== key
+        && other.period_start <= getDateKey(bounds.end) && other.period_end >= getDateKey(bounds.start));
+      return { ...serializeMonthlyClosing(record, key), isCurrentMonth: key.slice(0, 7) === today.slice(0, 7),
+        canClose: getDateKey(bounds.end) < today && record?.status !== 'closed' && !blocked,
+        canReopen: record?.status === 'closed', blockedBy: blocked?.period_month ?? null };
+    }) });
+  } catch (error) { return closingError(error, res); }
+};
+
+export const previewMonthlyClosing = async (req: AuthRequest, res: Response) => {
+  try {
+    if (!req.user || !['admin', 'manager'].includes(req.user.role)) return res.status(403).json({ success: false, error: 'Acesso restrito \u00e0 gest\u00e3o.' });
+    const key = typeof req.query.periodMonth === 'string' ? req.query.periodMonth : '';
+    if (!getClosingPeriodBounds(key)) return res.status(400).json({ success: false, error: 'Per\u00edodo inv\u00e1lido.' });
+    const snapshot = await buildMonthlyClosingSnapshot(key);
+    const { employeeDailyBalances: _privateDays, ...preview } = snapshot;
+    return res.json({ success: true, data: preview });
+  } catch (error) { return closingError(error, res); }
 };
 
 export const closeMonthlyClosing = async (req: AuthRequest, res: Response) => {
   try {
-    const requester = req.user;
-    if (!requester || requester.role !== 'admin') {
-      return res.status(403).json({ success: false, error: 'Somente administradores podem fechar a competência.' });
-    }
-
-    const periodMonth = typeof req.body.periodMonth === 'string' ? req.body.periodMonth : '';
-    const notes = typeof req.body.notes === 'string' ? req.body.notes.trim() : null;
-    const bounds = getMonthBounds(periodMonth);
-    if (!bounds) {
-      return res.status(400).json({ success: false, error: 'Competência inválida. Use o formato AAAA-MM.' });
-    }
-
-    const currentPeriodMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
-    if (periodMonth > currentPeriodMonth) {
-      return res.status(400).json({ success: false, error: 'Não é possível fechar uma competência futura.' });
-    }
-
-    const snapshot = await buildMonthlyClosingSnapshot(periodMonth);
-    const existing = await MonthlyClosing.findOne({ where: { period_month: periodMonth } });
-
-    if (existing?.status === 'closed') {
-      return res.status(400).json({ success: false, error: 'Essa competência já está fechada.' });
-    }
-
-    const record = existing
-      ? await existing.update({
-          period_start: snapshot.periodStart,
-          period_end: snapshot.periodEnd,
-          status: 'closed',
-          snapshot,
-          notes,
-          reopen_reason: null,
-          closed_by: requester.id,
-          closed_at: new Date(),
-          reopened_by: null,
-          reopened_at: null,
-        })
-      : await MonthlyClosing.create({
-          period_month: periodMonth,
-          period_start: snapshot.periodStart,
-          period_end: snapshot.periodEnd,
-          status: 'closed',
-          snapshot,
-          notes,
-          closed_by: requester.id,
-          closed_at: new Date(),
-        });
-
-    const hydrated = (await MonthlyClosing.findByPk(record.id, {
-      include: [
-        { model: User, as: 'closedByUser', attributes: ['id', 'name'], required: false },
-        { model: User, as: 'reopenedByUser', attributes: ['id', 'name'], required: false },
-      ],
-    })) as (MonthlyClosing & { closedByUser?: User | null; reopenedByUser?: User | null }) | null;
-
-    return res.json({
-      success: true,
-      message: 'Competência fechada com sucesso.',
-      data: serializeMonthlyClosing(hydrated, periodMonth),
+    if (req.user?.role !== 'admin') return res.status(403).json({ success: false, error: 'Somente administradores podem fechar o per\u00edodo.' });
+    const key = typeof req.body.periodMonth === 'string' ? req.body.periodMonth : '';
+    const bounds = getClosingPeriodBounds(key);
+    if (!bounds) return res.status(400).json({ success: false, error: 'Per\u00edodo inv\u00e1lido.' });
+    if (getDateKey(bounds.end) >= bankHoursToday()) return res.status(409).json({ success: false, error: 'Aguarde o t\u00e9rmino do per\u00edodo para fechar. O dia atual precisa ser conclu\u00eddo.' });
+    const notes = typeof req.body.notes === 'string' ? req.body.notes.trim().slice(0, 2000) : null;
+    const record = await sequelize.transaction(async transaction => {
+      await Company.findByPk(req.user!.companyId, { transaction, lock: transaction.LOCK.UPDATE });
+      const overlap = await MonthlyClosing.findOne({ transaction, where: { status: 'closed', period_start: { [Op.lte]: getDateKey(bounds.end) }, period_end: { [Op.gte]: getDateKey(bounds.start) } } });
+      if (overlap) throw Object.assign(new Error('J\u00e1 existe um fechamento neste intervalo (' + overlap.period_month + '). Reabra-o antes de fechar novamente ou trocar o ciclo.'), { statusCode: 409 });
+      const snapshot = await buildMonthlyClosingSnapshot(key, transaction);
+      const existing = await MonthlyClosing.findOne({ where: { period_month: key }, transaction });
+      const values = { period_month: key, period_start: snapshot.periodStart, period_end: snapshot.periodEnd, status: 'closed' as const, snapshot,
+        notes, reopen_reason: null, closed_by: req.user!.id, closed_at: new Date(), reopened_by: null, reopened_at: null };
+      return existing ? existing.update(values, { transaction }) : MonthlyClosing.create(values, { transaction });
     });
-  } catch (error) {
-    console.error('Close monthly closing error:', error);
-    return res.status(500).json({ success: false, error: 'Erro ao fechar a competência mensal.' });
-  }
+    await AuditService.log({ user_id: req.user.id, action: 'CLOSE_ATTENDANCE_PERIOD', entity_name: 'monthly_closings', entity_id: record.id, new_value: { period: key, notes } }, req);
+    return res.json({ success: true, message: 'Per\u00edodo fechado. O resultado foi congelado e o saldo acumulado foi mantido.', data: serializeMonthlyClosing(record) });
+  } catch (error) { return closingError(error, res); }
 };
 
 export const reopenMonthlyClosing = async (req: AuthRequest, res: Response) => {
   try {
-    const requester = req.user;
-    if (!requester || requester.role !== 'admin') {
-      return res.status(403).json({ success: false, error: 'Somente administradores podem reabrir a competência.' });
-    }
-
-    const periodMonth = typeof req.body.periodMonth === 'string' ? req.body.periodMonth : '';
-    const reopenReason = typeof req.body.reason === 'string' ? req.body.reason.trim() : null;
-
-    if (!getMonthBounds(periodMonth)) {
-      return res.status(400).json({ success: false, error: 'Competência inválida. Use o formato AAAA-MM.' });
-    }
-
-    const record = await MonthlyClosing.findOne({ where: { period_month: periodMonth } });
-    if (!record || record.status !== 'closed') {
-      return res.status(404).json({ success: false, error: 'Nenhum fechamento encontrado para a competência informada.' });
-    }
-
-    await record.update({
-      status: 'open',
-      reopen_reason: reopenReason,
-      reopened_by: requester.id,
-      reopened_at: new Date(),
+    if (req.user?.role !== 'admin') return res.status(403).json({ success: false, error: 'Somente administradores podem reabrir o per\u00edodo.' });
+    const key = typeof req.body.periodMonth === 'string' ? req.body.periodMonth : '';
+    const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+    if (!getClosingPeriodBounds(key)) return res.status(400).json({ success: false, error: 'Per\u00edodo inv\u00e1lido.' });
+    if (reason.length < 5 || reason.length > 2000) return res.status(400).json({ success: false, error: 'Informe o motivo da reabertura, com 5 a 2000 caracteres.' });
+    const result = await sequelize.transaction(async transaction => {
+      await Company.findByPk(req.user!.companyId, { transaction, lock: transaction.LOCK.UPDATE });
+      const existing = await MonthlyClosing.findOne({ where: { period_month: key, status: 'closed' }, transaction, lock: transaction.LOCK.UPDATE });
+      if (!existing) throw Object.assign(new Error('Nenhum fechamento ativo encontrado para este per\u00edodo.'), { statusCode: 409 });
+      const previous = existing.toJSON();
+      const record = await existing.update({ status: 'open', reopen_reason: reason, reopened_by: req.user!.id, reopened_at: new Date() }, { transaction });
+      return { record, previous };
     });
-
-    const hydrated = (await MonthlyClosing.findByPk(record.id, {
-      include: [
-        { model: User, as: 'closedByUser', attributes: ['id', 'name'], required: false },
-        { model: User, as: 'reopenedByUser', attributes: ['id', 'name'], required: false },
-      ],
-    })) as (MonthlyClosing & { closedByUser?: User | null; reopenedByUser?: User | null }) | null;
-
-    return res.json({
-      success: true,
-      message: 'Competência reaberta com sucesso.',
-      data: serializeMonthlyClosing(hydrated, periodMonth),
-    });
-  } catch (error) {
-    console.error('Reopen monthly closing error:', error);
-    return res.status(500).json({ success: false, error: 'Erro ao reabrir a competência mensal.' });
-  }
+    await AuditService.log({ user_id: req.user.id, action: 'REOPEN_ATTENDANCE_PERIOD', entity_name: 'monthly_closings', entity_id: result.record.id, old_value: result.previous, new_value: { period: key, reason } }, req);
+    return res.json({ success: true, message: 'Per\u00edodo reaberto. Os ajustes voltam a atualizar o saldo.', data: serializeMonthlyClosing(result.record) });
+  } catch (error) { return closingError(error, res); }
 };

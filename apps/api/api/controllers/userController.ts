@@ -12,10 +12,16 @@ import { PASSWORD_POLICY_MESSAGE, passwordSchema } from '../validation/passwordP
 import { dateOnlySchema } from '../validation/dateOnly.js';
 import { TenantReferenceError } from '../tenancy/tenantReferenceGuard.js';
 import { getLeadershipAssignments, getManagedUserIds, isManagerResponsibleForUser } from '../utils/leadership.js';
+import { sequelize } from '../config/database.js';
+import type { Transaction } from 'sequelize';
+import { UserScheduleVersion } from '../models/UserScheduleVersion.js';
+import { loadScheduleVersions, resolveScheduleForDate } from '../services/UserScheduleService.js';
+import { bankHoursToday } from '../services/BankHoursCompensation.js';
+import { assertPeriodOpen } from '../utils/monthlyClosing.js';
 
 import { Department } from '../models/Department.js';
 
-const timeFieldSchema = z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, 'Hora inválida');
+const timeFieldSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/, 'Hora inválida');
 const workScheduleSchema = z.object({
   entry_time: timeFieldSchema,
   exit_time: timeFieldSchema,
@@ -39,6 +45,7 @@ const createUserSchema = z.object({
   manager_id: z.number().int().positive().nullable().optional(),
   schedule_id: z.number().int().positive().nullable().optional(),
   work_schedule: workScheduleSchema.nullable().optional(),
+  schedule_effective_from: dateOnlySchema.optional(),
   pin_code: pinCodeSchema,
   status: z.enum(['active', 'inactive']).optional(),
   remote_clock_in_enabled: z.any().transform((val) => {
@@ -57,7 +64,7 @@ const timeToMinutes = (value: string) => {
   return (hours * 60) + minutes;
 };
 
-const normalizeTimeToStorage = (value: string) => `${value}:00`;
+const normalizeTimeToStorage = (value: string) => `${value.slice(0, 5)}:00`;
 
 const normalizeWorkDays = (value: unknown) => {
   let days = value;
@@ -82,7 +89,7 @@ const buildWorkScheduleSummary = (schedule?: WorkSchedule | null) => {
   if (!schedule || !schedule.entry_time || !schedule.exit_time) return null;
   const entry = String(schedule.entry_time).slice(0, 5);
   const exit = String(schedule.exit_time).slice(0, 5);
-  const dailyWorkloadMinutes = Math.max(timeToMinutes(exit) - timeToMinutes(entry) - Number(schedule.lunch_duration ?? 0), 0);
+  const dailyWorkloadMinutes = Math.max(timeToMinutes(exit) + (exit < entry ? 1440 : 0) - timeToMinutes(entry) - Number(schedule.lunch_duration ?? 0), 0);
 
   return {
     id: schedule.id,
@@ -138,20 +145,25 @@ const ensurePinIsUnique = async (pinCode: string | null | undefined, excludedUse
 const upsertUserSchedule = async ({
   user,
   schedulePayload,
+  scheduleId,
+  effectiveFrom = bankHoursToday(),
+  actorId,
+  transaction,
+  initial = false,
 }: {
   user: User;
   schedulePayload: z.infer<typeof workScheduleSchema> | null | undefined;
+  scheduleId?: number | null;
+  effectiveFrom?: string;
+  actorId?: number;
+  transaction: Transaction;
+  initial?: boolean;
 }) => {
-  if (schedulePayload === undefined) {
-    return;
-  }
-
-  if (schedulePayload === null) {
-    user.schedule_id = null;
-    return;
-  }
-
-  const scheduleValues = {
+  if (schedulePayload === undefined && scheduleId === undefined && !initial) return null;
+  await loadScheduleVersions([user], transaction);
+  const versions = user.schedule_versions ?? [];
+  const baseline = resolveScheduleForDate(user.schedule, versions, effectiveFrom);
+  const scheduleValues = schedulePayload ? {
     name: `Jornada - ${user.name}`,
     type: 'custom' as const,
     entry_time: normalizeTimeToStorage(schedulePayload.entry_time),
@@ -159,27 +171,34 @@ const upsertUserSchedule = async ({
     lunch_duration: schedulePayload.lunch_duration,
     flexible_lunch: schedulePayload.flexible_lunch,
     work_days: schedulePayload.work_days,
-    custom_workload: schedulePayload.custom_workload as Record<number, number> | null,
-  };
+    custom_workload: (schedulePayload.custom_workload ?? null) as Record<number, number> | null,
+  } : null;
+  const requestedScheduleId = scheduleId !== undefined ? scheduleId : user.schedule_id;
+  const selected = schedulePayload === undefined && requestedScheduleId
+    ? await WorkSchedule.findByPk(requestedScheduleId, { transaction }) : null;
+  if (schedulePayload === undefined && scheduleId && !selected) throw new TenantReferenceError('schedule_id');
+  const normalized = (value: ReturnType<typeof buildWorkScheduleSummary>) => value ? JSON.stringify({
+    entry: value.entry_time, exit: value.exit_time, lunch: value.lunch_duration, flexible: value.flexible_lunch,
+    days: [...value.work_days].sort(), workload: Object.entries(value.custom_workload ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+  }) : 'null';
+  const nextSummary = buildWorkScheduleSummary(scheduleValues ? WorkSchedule.build(scheduleValues) : selected);
+  if (!initial && normalized(buildWorkScheduleSummary(baseline)) === normalized(nextSummary)) return null;
+  if (!initial && effectiveFrom < bankHoursToday()) throw Object.assign(new Error('A nova jornada deve começar hoje ou em uma data futura. O histórico anterior será preservado.'), { statusCode: 409 });
+  await assertPeriodOpen(effectiveFrom, 'alterar a jornada do colaborador', transaction);
 
-  if (user.schedule_id) {
-    const existingSchedule = await WorkSchedule.findByPk(user.schedule_id);
-    if (existingSchedule) {
-      existingSchedule.name = scheduleValues.name;
-      existingSchedule.type = scheduleValues.type;
-      existingSchedule.entry_time = scheduleValues.entry_time;
-      existingSchedule.exit_time = scheduleValues.exit_time;
-      existingSchedule.lunch_duration = scheduleValues.lunch_duration;
-      existingSchedule.flexible_lunch = scheduleValues.flexible_lunch;
-      existingSchedule.work_days = scheduleValues.work_days;
-      existingSchedule.custom_workload = scheduleValues.custom_workload as Record<number, number> | null;
-      await existingSchedule.save();
-      return;
-    }
+  if (!versions.length && !initial) {
+    await UserScheduleVersion.create({ user_id: user.id, schedule_id: user.schedule_id, effective_from: '1000-01-01', created_by: actorId ?? null }, { transaction });
   }
-
-  const createdSchedule = await WorkSchedule.create(scheduleValues);
-  user.schedule_id = createdSchedule.id;
+  // Each change gets a separate schedule definition; historical schedules are immutable.
+  const nextSchedule = scheduleValues ? await WorkSchedule.create(scheduleValues, { transaction }) : selected;
+  const date = initial ? '1000-01-01' : effectiveFrom;
+  const sameDate = versions.find(version => version.effective_from === date);
+  const previous = { schedule_id: sameDate?.schedule_id ?? baseline?.id ?? null, effective_from: date };
+  const values = { user_id: user.id, schedule_id: nextSchedule?.id ?? null, effective_from: date, created_by: actorId ?? null };
+  const version = sameDate ? await sameDate.update(values, { transaction }) : await UserScheduleVersion.create(values, { transaction });
+  const latest = await UserScheduleVersion.findOne({ where: { user_id: user.id }, order: [['effective_from', 'DESC']], transaction });
+  user.schedule_id = latest?.schedule_id ?? null;
+  return { previous, version: version.toJSON() };
 };
 
 import { AuditService } from '../services/AuditService.js';
@@ -361,44 +380,51 @@ export const createEmployee = async (req: AuthRequest, res: Response) => {
     const password_hash = existingAccount?.password_hash ?? await bcrypt.hash(payload.password, 12);
     const pinCodeHash = payload.pin_code ? await bcrypt.hash(payload.pin_code, 10) : null;
 
-    const user = await User.create({
-      name: payload.name,
-      cpf: payload.cpf,
-      registration_number: payload.registration_number,
-      email: normalizedEmail,
-      password_hash,
-      role: targetRole,
-      work_type: payload.work_type,
-      department_id: payload.department_id ?? null,
-      manager_id: targetManagerId,
-      schedule_id: payload.schedule_id ?? null,
-      pin_code: pinCodeHash,
-      status: payload.status ?? 'active',
-      hire_date: payload.hire_date ?? null,
-      requires_time_tracking: role === 'admin' ? (payload.requires_time_tracking ?? true) : true,
-      remote_clock_in_enabled: (role !== 'admin' || payload.requires_time_tracking !== false) && Boolean(payload.remote_clock_in_enabled),
-      remote_clock_in_justification: payload.remote_clock_in_enabled && (role !== 'admin' || payload.requires_time_tracking !== false) ? payload.remote_clock_in_justification ?? null : null,
-      remote_work_detail_mode: payload.remote_work_detail_mode ?? 'inherit',
-    });
+    const user = await sequelize.transaction(async transaction => {
+      const createdUser = await User.create({
+        name: payload.name,
+        cpf: payload.cpf,
+        registration_number: payload.registration_number,
+        email: normalizedEmail,
+        password_hash,
+        role: targetRole,
+        work_type: payload.work_type,
+        department_id: payload.department_id ?? null,
+        manager_id: targetManagerId,
+        schedule_id: payload.schedule_id ?? null,
+        pin_code: pinCodeHash,
+        status: payload.status ?? 'active',
+        hire_date: payload.hire_date ?? null,
+        requires_time_tracking: role === 'admin' ? (payload.requires_time_tracking ?? true) : true,
+        remote_clock_in_enabled: (role !== 'admin' || payload.requires_time_tracking !== false) && Boolean(payload.remote_clock_in_enabled),
+        remote_clock_in_justification: payload.remote_clock_in_enabled && (role !== 'admin' || payload.requires_time_tracking !== false) ? payload.remote_clock_in_justification ?? null : null,
+        remote_work_detail_mode: payload.remote_work_detail_mode ?? 'inherit',
+      }, { transaction });
 
-    const account = existingAccount ?? await Account.create({
-      name: user.name,
-      email: normalizedEmail,
-      password_hash,
-      status: 'active',
-    });
-    await CompanyMembership.create({
-      account_id: account.id,
-      company_id: user.company_id,
-      user_id: user.id,
-      status: user.status === 'active' ? 'active' : 'inactive',
-    });
+      const account = existingAccount ?? await Account.create({
+        name: createdUser.name,
+        email: normalizedEmail,
+        password_hash,
+        status: 'active',
+      }, { transaction });
+      await CompanyMembership.create({
+        account_id: account.id,
+        company_id: createdUser.company_id,
+        user_id: createdUser.id,
+        status: createdUser.status === 'active' ? 'active' : 'inactive',
+      }, { transaction });
 
-    await upsertUserSchedule({
-      user,
-      schedulePayload: payload.work_schedule,
+      await upsertUserSchedule({
+        user: createdUser,
+        schedulePayload: payload.work_schedule,
+        scheduleId: payload.schedule_id,
+        actorId: requesterId,
+        transaction,
+        initial: true,
+      });
+      await createdUser.save({ transaction });
+      return createdUser;
     });
-    await user.save();
 
     const persistedSchedule = user.schedule_id ? await WorkSchedule.findByPk(user.schedule_id) : null;
 
@@ -480,10 +506,6 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
     if (p.status && user.status === 'suspended') {
       return res.status(400).json({ success: false, error: 'Use o Hub de vínculo e acesso para reativar o colaborador e registrar a auditoria.' });
     }
-    console.log('--- UPDATE USER PAYLOAD ---');
-    console.log(JSON.stringify(req.body.work_schedule, null, 2));
-    console.log('--- PARSED ---');
-    console.log(JSON.stringify(p.work_schedule, null, 2));
     if (p.email && p.email.trim().toLowerCase() !== user.email.trim().toLowerCase()) {
       return res.status(409).json({
         success: false,
@@ -559,12 +581,23 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
       }
     }
 
-    await upsertUserSchedule({
-      user,
-      schedulePayload: p.work_schedule,
+    const scheduleChange = await sequelize.transaction(async transaction => {
+      const locked = await User.findByPk(user.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!locked) throw new Error('Colaborador não encontrado.');
+      user.schedule_id = locked.schedule_id;
+      const change = await upsertUserSchedule({
+        user,
+        schedulePayload: p.work_schedule,
+        scheduleId: p.schedule_id,
+        effectiveFrom: p.schedule_effective_from,
+        actorId: req.user!.id,
+        transaction,
+      });
+      await user.save({ transaction });
+      return change;
     });
 
-    await user.save();
+    if (scheduleChange) await AuditService.log({ user_id: req.user!.id, action: 'CHANGE_USER_SCHEDULE', entity_name: 'user_schedule_versions', entity_id: scheduleChange.version.id as number, old_value: scheduleChange.previous, new_value: scheduleChange.version }, req);
     if (p.status) {
       await CompanyMembership.update(
         { status: p.status },
@@ -584,6 +617,8 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
     return res.json({ success: true, message: 'Usuário atualizado.' });
   } catch (error) {
     console.error('Update user error:', error);
+    if (error instanceof TenantReferenceError) return res.status(error.statusCode).json({ success: false, error: error.message });
+    if ((error as { statusCode?: number }).statusCode === 409 || (error instanceof Error && error.message.includes('competência'))) return res.status(409).json({ success: false, error: (error as Error).message });
     const duplicateMessage = getDuplicateUserFieldMessage(error);
     if (duplicateMessage) {
       return res.status(409).json({ success: false, error: duplicateMessage });
@@ -669,6 +704,7 @@ export const listTeam = async (req: AuthRequest, res: Response) => {
       limit: 500,
     });
 
+    await loadScheduleVersions(users);
     const userIds = users.map((user) => user.id);
     const biometricRows = userIds.length
       ? (await BiometricSample.findAll({
@@ -702,7 +738,8 @@ export const listTeam = async (req: AuthRequest, res: Response) => {
         has_biometric: Boolean(user.facial_descriptor),
         biometric_sample_count: biometricInfo?.sampleCount ?? (user.facial_descriptor ? 1 : 0),
         biometric_updated_at: biometricInfo?.lastSampleAt ?? null,
-        schedule: buildWorkScheduleSummary(plainUser.schedule as WorkSchedule | null),
+        schedule: buildWorkScheduleSummary(user.schedule),
+        schedule_versions: (user.schedule_versions ?? []).map(version => ({ id: version.id, effective_from: version.effective_from, schedule: buildWorkScheduleSummary(version.schedule) })),
       };
     });
 

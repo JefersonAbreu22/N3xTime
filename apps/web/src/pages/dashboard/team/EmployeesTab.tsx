@@ -13,6 +13,7 @@ import { lazy, Suspense } from 'react';
 import SuspensionModal from '../../../components/dashboard/SuspensionModal';
 
 interface UserTeam {
+  schedule_versions?: import('../../../services/usersApi').TeamUser['schedule_versions'];
   id: number;
   name: string;
   email: string;
@@ -146,7 +147,7 @@ export default function EmployeesTab() {
   };
 
   const openEditUser = (user: UserTeam) => {
-    setEditingUser(user);
+    setEditingUser((team.data?.find(member => member.id === user.id) as UserTeam | undefined) ?? user);
     setIsUserModalOpen(true);
   };
 

@@ -78,6 +78,7 @@ export type MonthlyClosingResponse = {
     isCurrentMonth: boolean;
     canClose: boolean;
     canReopen: boolean;
+    blockedBy?: string | null;
     snapshot: {
       periodMonth: string;
       periodLabel: string;
@@ -427,8 +428,12 @@ export const reportsApi = {
     const res = await http.get<DailySheetResponse>('/reports/daily-sheet', { params: { userId, date } });
     return res.data;
   },
-  monthlyClosures: async (year?: number) => {
-    const res = await http.get<MonthlyClosingResponse>('/reports/monthly-closures', { params: year ? { year } : undefined });
+  previewMonthlyClosure: async (periodMonth: string) => {
+    const res = await http.get<{ success: boolean; data: NonNullable<MonthlyClosingResponse['data'][number]['snapshot']> }>('/reports/monthly-closures/preview', { params: { periodMonth } });
+    return res.data.data;
+  },
+  monthlyClosures: async (year?: number, cycle: 'monthly' | 'fortnightly' = 'monthly') => {
+    const res = await http.get<MonthlyClosingResponse>('/reports/monthly-closures', { params: { year, cycle } });
     return res.data;
   },
   closeMonthlyClosure: async (periodMonth: string, notes?: string) => {

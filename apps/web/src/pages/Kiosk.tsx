@@ -1677,6 +1677,7 @@ export default function Kiosk() {
             <section className="order-1 rounded-2xl border border-[#7fdddd]/20 bg-[#151515] p-4 shadow-lg">
               <div className="text-xs font-semibold uppercase tracking-[0.18em] text-[#7fdddd]">Tipo de marcação</div>
               <p className="mt-3 text-sm leading-6 text-white/72">Sugestão atual: <span className="font-semibold text-[#dff9f9]">{RECORD_TYPE_OPTIONS.find((option) => option.value === selectedRecordType)?.label}</span>. Ela usa o horário e, após identificar o colaborador, as batidas feitas hoje.</p>
+              <p className="mt-2 text-xs leading-5 text-white/60">Esqueceu um ponto anterior? Selecione a marcação atual antes de iniciar o reconhecimento ou usar o PIN. O ajuste anterior pode ser aprovado depois.</p>
               <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-2">
                 {RECORD_TYPE_OPTIONS.map((option, index) => (
                   <button

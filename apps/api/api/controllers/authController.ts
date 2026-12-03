@@ -20,6 +20,7 @@ import { fingerprintKioskKey } from '../utils/kioskKey.js';
 import { AuditService } from '../services/AuditService.js';
 import { allLeadershipPermissions, getEffectiveLeadershipPermissions, getManagedUserIds, isManagerResponsibleForUser } from '../utils/leadership.js';
 import { getJwtSecret } from '../config/security.js';
+import { getNextRecordType as getSuggestedKioskRecordType } from '../utils/timeRecordSequence.js';
 
 const getKioskTokenTtl = () => process.env.KIOSK_TOKEN_TTL || '7d';
 const getPasswordFingerprint = (passwordHash: string) => crypto.createHash('sha256').update(passwordHash).digest('hex');
@@ -30,7 +31,6 @@ const getPasswordResetBaseUrl = () => {
 };
 const MIN_RECOMMENDED_FACE_SAMPLES = 5;
 const BIOMETRIC_ACTIVITY_LOOKBACK_DAYS = 7;
-type KioskSuggestedRecordType = 'entry' | 'lunch_start' | 'lunch_end' | 'exit';
 
 const getTodayBounds = () => {
   const now = new Date();
@@ -40,14 +40,6 @@ const getTodayBounds = () => {
   };
 };
 
-const getSuggestedKioskRecordType = (recordTypes: string[]): KioskSuggestedRecordType | null => {
-  if (recordTypes.includes('exit')) return null;
-  if (!recordTypes.includes('entry')) return 'entry';
-  if (!recordTypes.includes('lunch_start')) return 'lunch_start';
-  if (!recordTypes.includes('lunch_end')) return 'lunch_end';
-  if (!recordTypes.includes('exit')) return 'exit';
-  return null;
-};
 const getKioskControl = async () => {
   let control = await KioskControl.findOne();
   if (!control) {

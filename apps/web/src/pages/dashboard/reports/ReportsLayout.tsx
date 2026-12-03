@@ -7,10 +7,13 @@ import { formatMinutes, todayKey } from '../../../components/dashboard/dashboard
 import { useQuery } from '@tanstack/react-query';
 import { departmentsApi } from '../../../services/departmentsApi';
 import { usersApi } from '../../../services/usersApi';
-import { reportsApi } from '../../../services/reportsApi';
+import { reportsApi, type MonthlyClosingResponse } from '../../../services/reportsApi';
 import { authApi, type BiometricHistoryEvent } from '../../../services/authApi';
 
 export type ReportsContextType = {
+  closureCycle: 'monthly' | 'fortnightly';
+  setClosureCycle: React.Dispatch<React.SetStateAction<'monthly' | 'fortnightly'>>;
+  closureQuery: { pending: boolean; error: boolean; retry: () => void };
   companyName: string;
   filters: {
     startDate: string;
@@ -144,13 +147,14 @@ export type ReportsContextType = {
     deviceBreakdown?: Array<{ deviceLabel: string; successCount: number; failureCount: number; pinFallbackCount: number }>;
   } | null;
   biometricHistoryRows: Array<BiometricHistoryEvent>;
-  monthlyClosureRows: Array<{ periodMonth: string; periodLabel: string; periodStart: string; periodEnd: string; status: string; snapshot?: { bankHours?: { workedMinutesTotal?: number; requiredMinutesTotal?: number; expectedMinutesTotal?: number; balanceMinutesTotal?: number; overtimeMinutes?: number; deficitMinutes?: number } } | null; closedByName?: string; closedAt?: string; canClose: boolean; canReopen: boolean; notes?: string }>;
+  monthlyClosureRows: MonthlyClosingResponse['data'];
   isLoading: boolean;
 };
 
 export default function ReportsLayout() {
   const auth = useAuthStore();
   const location = useLocation();
+  const [closureCycle, setClosureCycle] = useState<'monthly' | 'fortnightly'>('monthly');
 
   const [filters, setFilters] = useState(() => {
     const params = new URLSearchParams(location.search);
@@ -248,8 +252,8 @@ export default function ReportsLayout() {
   });
 
   const monthlyClosures = useQuery({
-    queryKey: ['reports', 'monthly-closures', reportYear],
-    queryFn: async () => reportsApi.monthlyClosures(reportYear),
+    queryKey: ['reports', 'monthly-closures', reportYear, closureCycle],
+    queryFn: async () => reportsApi.monthlyClosures(reportYear, closureCycle),
     enabled: reportsEnabled,
   });
 
@@ -276,6 +280,8 @@ export default function ReportsLayout() {
   const formatBalance = (minutes: number) => minutes > 0 ? `+${formatMinutes(minutes)}` : formatMinutes(minutes);
 
   const contextValue: ReportsContextType = {
+    closureCycle, setClosureCycle,
+    closureQuery: { pending: monthlyClosures.isPending, error: monthlyClosures.isError, retry: () => { void monthlyClosures.refetch(); } },
     companyName: auth.user?.company.name || summaryData?.company?.tradeName || summaryData?.company?.legalName || 'Empresa não configurada',
     filters,
     setFilters,

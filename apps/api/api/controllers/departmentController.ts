@@ -10,6 +10,7 @@ import { getManagedUserIds } from '../utils/leadership.js';
 import { sequelize } from '../config/database.js';
 import { Op } from 'sequelize';
 import { AuditService } from '../services/AuditService.js';
+import { loadScheduleVersions } from '../services/UserScheduleService.js';
 
 const departmentSchema = z.object({
   name: z.string().min(2).max(100),
@@ -100,6 +101,7 @@ export const listDepartments = async (req: AuthRequest, res: Response) => {
       );
     }
 
+    await loadScheduleVersions(departments.flatMap(dept => (dept as Department & { users?: User[] }).users ?? []));
     const enrichedDepartments = departments.map(dept => {
       const plainDept = dept.toJSON() as { users?: Array<{ id: number; facial_descriptor?: unknown; [key: string]: unknown }> };
       plainDept.users = plainDept.users?.map((user) => {

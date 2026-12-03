@@ -12,7 +12,7 @@ export type RemoteWorkSession = {
   review_state: 'pending' | 'clarification_requested' | 'replied' | 'reviewed'; retention_until: string; can_review?: boolean;
   check_ins: RemoteCheckIn[]; events: RemoteWorkEvent[]; attachments: RemoteWorkAttachment[]; counts: { scheduled: number; answered: number; late: number; missing: number };
 };
-export type RemoteWorkMine = { policy: RemoteWorkPolicy; requirement: { required: boolean; mode: RemoteWorkDetailMode; reason: 'required' | 'disabled' | 'exempt' | 'not_eligible' }; next_record_type: 'entry' | 'lunch_start' | 'lunch_end' | 'exit' | null; session: RemoteWorkSession | null; recent: Array<Pick<RemoteWorkSession, 'id' | 'work_date' | 'clock_state' | 'submitted_at' | 'review_state'>>; server_time: string };
+export type RemoteWorkMine = { policy: RemoteWorkPolicy; requirement: { required: boolean; mode: RemoteWorkDetailMode; reason: 'required' | 'disabled' | 'exempt' | 'not_eligible' }; next_record_type: 'entry' | 'lunch_start' | 'lunch_end' | 'exit' | null; available_record_types: Array<'entry' | 'lunch_start' | 'lunch_end' | 'exit'>; session: RemoteWorkSession | null; recent: Array<Pick<RemoteWorkSession, 'id' | 'work_date' | 'clock_state' | 'submitted_at' | 'review_state'>>; server_time: string };
 export type RemoteWorkContent = { action: 'plan' | 'reply'; body: string } | { action: 'delivery'; body: string; blockers?: string; links?: string[] };
 type Envelope<T> = { success: boolean; data: T; message?: string };
 const withPrints = (payload: object, files: File[]) => {

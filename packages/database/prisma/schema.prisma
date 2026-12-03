@@ -141,6 +141,7 @@ enum WorkType {
 }
 
 model Company {
+  user_schedule_versions UserScheduleVersion[]
   remote_work_attachments RemoteWorkAttachment[]
   remote_work_policy RemoteWorkPolicy?
   remote_work_sessions RemoteWorkSession[]
@@ -237,12 +238,15 @@ model WorkSchedule {
   company_id      Int
   company         Company          @relation(fields: [company_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "work_schedules_ibfk_1")
   users           User[]
+  schedule_versions UserScheduleVersion[]
 
   @@index([company_id], map: "work_schedules_company_id")
   @@map("work_schedules")
 }
 
 model User {
+  schedule_versions UserScheduleVersion[] @relation("UserScheduleOwner")
+  created_schedule_versions UserScheduleVersion[] @relation("UserScheduleCreator")
   remote_work_sessions RemoteWorkSession[]
   remote_work_events RemoteWorkEvent[]
   id                            Int                          @id @default(autoincrement())
@@ -600,9 +604,29 @@ model KioskControl {
   @@map("kiosk_controls")
 }
 
+model UserScheduleVersion {
+  id             Int @id @default(autoincrement())
+  company_id     Int
+  user_id        Int
+  schedule_id    Int?
+  effective_from DateTime @db.Date
+  created_by     Int?
+  created_at     DateTime @default(now()) @db.DateTime(0)
+  company        Company @relation(fields: [company_id], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "user_schedule_versions_company_fk")
+  user           User @relation("UserScheduleOwner", fields: [user_id], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "user_schedule_versions_user_fk")
+  schedule       WorkSchedule? @relation(fields: [schedule_id], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "user_schedule_versions_schedule_fk")
+  creator        User? @relation("UserScheduleCreator", fields: [created_by], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "user_schedule_versions_creator_fk")
+
+  @@unique([company_id, user_id, effective_from], map: "user_schedule_versions_user_date")
+  @@index([company_id], map: "user_schedule_versions_company_id")
+  @@index([schedule_id], map: "user_schedule_versions_schedule_id")
+  @@index([created_by], map: "user_schedule_versions_created_by")
+  @@map("user_schedule_versions")
+}
+
 model MonthlyClosing {
   id               Int                  @id @default(autoincrement())
-  period_month     String               @db.VarChar(7)
+  period_month     String               @db.VarChar(10)
   period_start     DateTime             @db.Date
   period_end       DateTime             @db.Date
   status           MonthlyClosingStatus @default(open)
@@ -620,6 +644,7 @@ model MonthlyClosing {
   company          Company              @relation(fields: [company_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "monthly_closings_ibfk_3")
 
   @@unique([company_id, period_month], map: "monthly_closings_company_id_period_month")
+  @@index([company_id, status, period_start, period_end], map: "monthly_closings_period_range")
   @@index([company_id], map: "monthly_closings_company_id")
   @@map("monthly_closings")
 }

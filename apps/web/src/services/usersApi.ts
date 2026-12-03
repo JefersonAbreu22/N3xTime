@@ -32,6 +32,7 @@ export const accessRestrictionLabels: Record<AccessRestrictionType, string> = {
 };
 
 export type TeamUser = {
+  schedule_versions?: Array<{ id: number; effective_from: string; schedule: TeamUser['schedule'] | null }>;
   id: number;
   name: string;
   email: string;
@@ -89,12 +90,14 @@ export type CreateEmployeePayload = {
   manager_id?: number | null;
   department_id?: number | null;
   schedule_id?: number | null;
+  schedule_effective_from?: string;
   work_schedule?: {
     entry_time: string;
     exit_time: string;
     lunch_duration: number;
     flexible_lunch: boolean;
     work_days: number[];
+    custom_workload?: Record<number, number> | null;
   } | null;
   pin_code?: string | null;
   status?: 'active' | 'inactive';

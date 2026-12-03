@@ -1,10 +1,12 @@
+import { useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { type ReportsContextType } from './ReportsLayout';
 import { ReportInsightCard, ReportSectionHeader, downloadHtmlAsExcel, exportTableToPdf } from './reportsHelpers';
 import { formatMinutes, todayKey } from '../../../components/dashboard/dashboardUtils';
 import { useAuthStore } from '../../../stores/authStore';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { reportsApi } from '../../../services/reportsApi';
+import { reportsApi, type MonthlyClosingResponse } from '../../../services/reportsApi';
+import ClosingPeriodDialog from '../../../components/dashboard/ClosingPeriodDialog';
 import PayrollAbsenceSettlements from '../../../components/dashboard/PayrollAbsenceSettlements';
 import BankHoursCompensations from '../../../components/dashboard/bank-hours/BankHoursCompensations';
 
@@ -12,7 +14,9 @@ import BankHoursCompensations from '../../../components/dashboard/bank-hours/Ban
 export default function ClosingTab() {
   const auth = useAuthStore();
   const queryClient = useQueryClient();
-  const { companyName, filters, summaryData, monthlyClosureRows, attendanceData } = useOutletContext<ReportsContextType>();
+  const { companyName, filters, summaryData, monthlyClosureRows, attendanceData, closureCycle, setClosureCycle, closureQuery } = useOutletContext<ReportsContextType>();
+
+  const [closingDialog, setClosingDialog] = useState<{ period: MonthlyClosingResponse['data'][number]; mode: 'close' | 'reopen' } | null>(null);
 
   const parsedUserId = filters.userId ? Number(filters.userId) : null;
   const reportYear = Number(filters.startDate.slice(0, 4)) || new Date().getFullYear();
@@ -29,7 +33,8 @@ export default function ClosingTab() {
       reportsApi.closeMonthlyClosure(payload.periodMonth, payload.notes),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['reports', 'monthly-closures'] });
-      await queryClient.invalidateQueries({ queryKey: ['reports', 'summary'] });
+      await queryClient.invalidateQueries({ queryKey: ['reports'] });
+      await queryClient.invalidateQueries({ queryKey: ['my-point'] });
       await queryClient.invalidateQueries({ queryKey: ['reports', 'attendance'] });
     },
   });
@@ -39,20 +44,11 @@ export default function ClosingTab() {
       reportsApi.reopenMonthlyClosure(payload.periodMonth, payload.reason),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['reports', 'monthly-closures'] });
-      await queryClient.invalidateQueries({ queryKey: ['reports', 'summary'] });
+      await queryClient.invalidateQueries({ queryKey: ['reports'] });
+      await queryClient.invalidateQueries({ queryKey: ['my-point'] });
       await queryClient.invalidateQueries({ queryKey: ['reports', 'attendance'] });
     },
   });
-
-  const handleCloseMonth = async (periodMonth: string) => {
-    const notes = window.prompt(`Observacao opcional para o fechamento de ${periodMonth}:`) ?? '';
-    await closeMonthlyClosure.mutateAsync({ periodMonth, notes: notes.trim() || undefined });
-  };
-
-  const handleReopenMonth = async (periodMonth: string) => {
-    const reason = window.prompt(`Motivo da reabertura de ${periodMonth}:`) ?? '';
-    await reopenMonthlyClosure.mutateAsync({ periodMonth, reason: reason.trim() || undefined });
-  };
 
   const handleExportMonthlyBreakdownExcel = () => {
     downloadHtmlAsExcel({
@@ -97,29 +93,36 @@ export default function ClosingTab() {
 
   return (
     <div className="space-y-6">
+      {closingDialog && <ClosingPeriodDialog key={closingDialog.period.periodMonth + closingDialog.mode} period={closingDialog.period} mode={closingDialog.mode} onClose={() => setClosingDialog(null)} onConfirm={async note => {
+        if (closingDialog.mode === 'close') await closeMonthlyClosure.mutateAsync({ periodMonth: closingDialog.period.periodMonth, notes: note || undefined });
+        else await reopenMonthlyClosure.mutateAsync({ periodMonth: closingDialog.period.periodMonth, reason: note });
+      }} />}
       <section className="surface-panel p-5">
-        <p className="mb-4 text-sm text-[#6e6a6a]">Competências fechadas preservam os valores do fechamento. Descontos em folha posteriores são exibidos no saldo pendente e no histórico de quitações.</p>
+        <p className="mb-4 text-sm leading-6 text-[#6e6a6a]">O fechamento congela o resultado do ciclo. O saldo acumulado segue para o próximo ciclo, respeitando a jornada vigente em cada dia. As quinzenas vão de 1 a 15 e de 16 ao último dia do mês.</p>
         <ReportSectionHeader
-          eyebrow="Fechamento mensal"
+          eyebrow="Fechamento de ciclos"
           title="Controle de competencias da operacao"
           note="Competencias fechadas bloqueiam alteracoes de marcacao e revisao de solicitacoes ate reabertura."
-          aside={`Ano-base: ${reportYear}`}
+          aside={<div className="flex flex-wrap items-center gap-3"><span className="text-xs text-[#6e6a6a]">Ano-base: {reportYear}</span><div className="inline-flex rounded-lg border border-[#dce6e3] bg-[#f4f8f6] p-1" role="group" aria-label="Ciclo de fechamento">{(['monthly', 'fortnightly'] as const).map(cycle => <button key={cycle} type="button" aria-pressed={closureCycle === cycle} onClick={() => setClosureCycle(cycle)} className={closureCycle === cycle ? 'rounded-md bg-[#026666] px-3 py-2 text-xs font-medium text-white shadow-sm' : 'rounded-md px-3 py-2 text-xs font-medium text-[#56716c] hover:bg-white'}>{cycle === 'monthly' ? 'Mensal' : 'Quinzenal'}</button>)}</div></div>}
         />
 
         <div className="space-y-4">
           <div className="grid gap-4 md:grid-cols-3">
-            <ReportInsightCard label="Competencias fechadas" value={closedCompetencies} description="Meses ja consolidados para conferencia e folha." />
-            <ReportInsightCard label="Competencias abertas" value={openCompetencies} description="Meses ainda sujeitos a ajustes e validacoes." />
+            <ReportInsightCard label="Competencias fechadas" value={closedCompetencies} description="Ciclos consolidados para conferência e folha." />
+            <ReportInsightCard label="Competencias abertas" value={openCompetencies} description="Ciclos ainda sujeitos a ajustes." />
             <ReportInsightCard label="Ultimo fechamento" value={latestClosedCompetency} description="Referencia mais recente consolidada no sistema." />
           </div>
-          <div className="hidden overflow-x-auto md:block border border-[#ebe8e8] rounded-xl mt-5">
+          {closureQuery.pending && <p role="status" className="py-4 text-sm text-[#626e7a]">Consultando os ciclos de fechamento…</p>}
+          {closureQuery.error && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">Não foi possível consultar os fechamentos.<button type="button" onClick={closureQuery.retry} className="ml-2 underline underline-offset-4">Tentar novamente</button></div>}
+          <div className="overflow-x-auto border border-[#ebe8e8] rounded-xl mt-5">
             <table className="data-table">
+              <caption className="caption-bottom px-4 py-3 text-left text-xs leading-5 text-[#6e6a6a]">Os valores exibidos pertencem ao fechamento da empresa inteira. Use “Revisar e fechar” para conferir a prévia de um ciclo encerrado.</caption>
               <thead>
                 <tr>
                   <th>Competencia</th>
                   <th>Status</th>
                   <th>Trabalhadas</th>
-                  <th>Carga Mensal</th>
+                  <th>Carga do ciclo</th>
                   <th>Déficit no fechamento</th>
                   <th>Horas Extras</th>
                   <th>Fechado por</th>
@@ -127,26 +130,25 @@ export default function ClosingTab() {
                 </tr>
               </thead>
               <tbody>
-                {monthlyClosureRows.map((item: { periodMonth: string; periodLabel: string; periodStart: string; periodEnd: string; status: string; snapshot?: { bankHours?: { workedMinutesTotal?: number; requiredMinutesTotal?: number; expectedMinutesTotal?: number; balanceMinutesTotal?: number; overtimeMinutes?: number; deficitMinutes?: number } }; closedByName?: string; closedAt?: string; canClose: boolean; canReopen: boolean; notes?: string }) => {
-                  const liveMonthData = summaryData?.bankHours?.monthlyBreakdown?.find(m => m.month === item.periodMonth);
+                {monthlyClosureRows.map((item) => {
                   const snapshotBankHours = item.snapshot?.bankHours;
                   const shouldUseSnapshot = item.status === 'closed' && Boolean(snapshotBankHours);
                   
                   const workedMinutes = shouldUseSnapshot
                     ? (snapshotBankHours?.workedMinutesTotal ?? 0)
-                    : (liveMonthData?.workedMinutes ?? 0);
+                    : 0;
                     
                   const requiredMinutes = shouldUseSnapshot
                     ? (snapshotBankHours?.requiredMinutesTotal ?? snapshotBankHours?.expectedMinutesTotal ?? 0)
-                    : (liveMonthData?.requiredMinutes ?? 0);
+                    : 0;
                     
                   const deficitMinutes = shouldUseSnapshot
                     ? (snapshotBankHours?.deficitMinutes ?? 0)
-                    : (liveMonthData?.deficitMinutes ?? 0);
+                    : 0;
                     
                   const overtimeMinutes = shouldUseSnapshot
                     ? (snapshotBankHours?.overtimeMinutes ?? 0)
-                    : (liveMonthData?.overtimeMinutes ?? 0);
+                    : 0;
 
                   return (
                   <tr key={item.periodMonth}>
@@ -161,10 +163,10 @@ export default function ClosingTab() {
                         {item.status === 'closed' ? 'Fechado' : 'Aberto'}
                       </span>
                     </td>
-                    <td>{formatMinutes(workedMinutes)}</td>
-                    <td>{formatMinutes(requiredMinutes)}</td>
-                    <td>{formatMinutes(deficitMinutes)}</td>
-                    <td>{formatMinutes(overtimeMinutes)}</td>
+                    <td>{shouldUseSnapshot ? formatMinutes(workedMinutes) : '—'}</td>
+                    <td>{shouldUseSnapshot ? formatMinutes(requiredMinutes) : '—'}</td>
+                    <td>{shouldUseSnapshot ? formatMinutes(deficitMinutes) : '—'}</td>
+                    <td>{shouldUseSnapshot ? formatMinutes(overtimeMinutes) : '—'}</td>
                     <td>
                       {item.closedByName ? (
                         <div className="text-sm text-[#191717]">
@@ -183,25 +185,27 @@ export default function ClosingTab() {
                           <button
                             type="button"
                             className="btn-secondary"
-                            onClick={() => handleCloseMonth(item.periodMonth)}
+                            onClick={() => setClosingDialog({ period: item, mode: 'close' })}
                             disabled={closeMonthlyClosure.isPending}
                           >
-                            Fechar
+                            Revisar e fechar
                           </button>
                         )}
                         {auth.user?.role === 'admin' && item.canReopen && (
                           <button
                             type="button"
                             className="btn-secondary"
-                            onClick={() => handleReopenMonth(item.periodMonth)}
+                            onClick={() => setClosingDialog({ period: item, mode: 'reopen' })}
                             disabled={reopenMonthlyClosure.isPending}
                           >
                             Reabrir
                           </button>
                         )}
+                        {item.blockedBy && <p className="max-w-48 text-xs leading-5 text-amber-800">Intervalo fechado em {item.blockedBy}. Reabra esse ciclo para mudar o formato.</p>}
                         <button
                           type="button"
                           className="btn-secondary"
+                          disabled={!shouldUseSnapshot}
                           onClick={() => {
                             exportTableToPdf({
                               companyName,
@@ -212,7 +216,7 @@ export default function ClosingTab() {
                               rows: [
                                 ['Status', item.status === 'closed' ? 'Fechado' : 'Aberto'],
                                 ['Total de Horas Trabalhadas', formatMinutes(workedMinutes)],
-                                ['Carga Horária Mensal Exigida', formatMinutes(requiredMinutes)],
+                                ['Carga exigida no ciclo', formatMinutes(requiredMinutes)],
                                 ['Déficit no fechamento', formatMinutes(deficitMinutes)],
                                 ['Horas Extras', formatMinutes(overtimeMinutes)],
                                 ['Responsável pelo Fechamento', item.closedByName || '—'],

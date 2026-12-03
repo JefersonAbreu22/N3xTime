@@ -15,15 +15,19 @@ type RemoteClockInModalProps = {
   isOpen: boolean;
   onClose: () => void;
 };
-type ClockSubmission = { capturedPhoto: Blob; plan?: string; files: File[]; detailsRequired: boolean; recordType?: string };
 const clockLabels = { entry: 'Entrada', lunch_start: 'Saída para almoço', lunch_end: 'Retorno do almoço', exit: 'Saída' };
+type ClockRecordType = keyof typeof clockLabels;
+type ClockSubmission = { capturedPhoto: Blob; plan?: string; files: File[]; detailsRequired: boolean; recordType: ClockRecordType };
 
 export default function RemoteClockInModal({ isOpen, onClose }: RemoteClockInModalProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const user = useAuthStore(state => state.user);
   const context = useQuery({ queryKey: ['remote-work', user?.company.id, user?.id, 'clock-context'], queryFn: () => remoteWorkApi.mine(), enabled: isOpen, staleTime: 0, refetchOnWindowFocus: false });
-  const needsPlan = context.data?.requirement.required && context.data.next_record_type === 'entry';
+  const [selectedRecordType, setSelectedRecordType] = useState<ClockRecordType | null>(null);
+  const availableTypes = context.data?.available_record_types ?? [];
+  const nextType = selectedRecordType && availableTypes.includes(selectedRecordType) ? selectedRecordType : context.data?.next_record_type;
+  const needsPlan = context.data?.requirement.required && nextType === 'entry';
   const [entryPlan, setEntryPlan] = useState('');
   const [entryPrints, setEntryPrints] = useState<File[]>([]);
   const [planReviewed, setPlanReviewed] = useState(false);
@@ -141,6 +145,7 @@ export default function RemoteClockInModal({ isOpen, onClose }: RemoteClockInMod
       setSkipPlan(false);
       setReceipt(null);
       setSubmitError(null);
+      setSelectedRecordType(null);
     }
   }, [isOpen]);
 
@@ -155,7 +160,7 @@ export default function RemoteClockInModal({ isOpen, onClose }: RemoteClockInMod
       if (location.accuracy) {
         formData.append('gps_accuracy', String(location.accuracy));
       }
-      formData.append('record_type', recordType ?? 'auto');
+      formData.append('record_type', recordType);
       formData.append('foto', capturedPhoto, 'photo.jpg');
       if (plan) formData.append('remote_work_plan', plan);
 
@@ -216,6 +221,7 @@ export default function RemoteClockInModal({ isOpen, onClose }: RemoteClockInMod
 
   const captureAndSubmit = () => {
     if (isScanning || registerRemoteRecord.isPending) return;
+    if (!nextType) return;
     if (!location) {
       toast.error('Aguarde a obtenção da localização.');
       return;
@@ -243,7 +249,7 @@ export default function RemoteClockInModal({ isOpen, onClose }: RemoteClockInMod
           
           canvas.toBlob((blob) => {
             if (blob) {
-              registerRemoteRecord.mutate({ capturedPhoto: blob, plan: needsPlan && !skipPlan ? entryPlan.trim() : undefined, files: entryPrints, detailsRequired: Boolean(context.data?.requirement.required), recordType: context.data?.next_record_type ?? undefined });
+              registerRemoteRecord.mutate({ capturedPhoto: blob, plan: needsPlan && !skipPlan ? entryPlan.trim() : undefined, files: needsPlan && !skipPlan ? entryPrints : [], detailsRequired: Boolean(context.data?.requirement.required), recordType: nextType });
             } else {
               setIsScanning(false);
               toast.error('Erro ao capturar imagem da câmera.');
@@ -265,9 +271,8 @@ export default function RemoteClockInModal({ isOpen, onClose }: RemoteClockInMod
   if (followUp) return <RemoteWorkFollowUpDialog session={followUp.session} kind={followUp.kind} initialBody={followUp.kind === 'plan' ? entryPlan : undefined} initialFiles={followUp.kind === 'plan' ? entryPrints : undefined} onClose={onClose} />;
 
   const busy = isScanning || registerRemoteRecord.isPending;
-  const canRegister = Boolean(location && stream && cameraReady && !busy && !dayEnded && context.isSuccess);
+  const canRegister = Boolean(nextType && location && stream && cameraReady && !busy && !dayEnded && context.isSuccess);
   const hasPlanStep = receipt ? receipt.recordType === 'entry' && receipt.detailsRequired : needsPlan;
-  const nextType = context.data?.next_record_type;
   const goToJourney = () => {
     const hasDetails = receipt ? receipt.detailsRequired : context.data?.requirement.required || context.data?.session;
     onClose(); navigate(hasDetails ? `/dashboard/remote-work?view=mine${receipt ? `&date=${receipt.date}` : ''}` : '/dashboard/my-point');
@@ -303,6 +308,19 @@ export default function RemoteClockInModal({ isOpen, onClose }: RemoteClockInMod
       {receipt ? <RemoteClockInResult receipt={receipt} busy={registerRemoteRecord.isPending} opening={openDetails.isPending} detailsError={openDetails.isError} onDetails={() => openDetails.mutate()} onJourney={goToJourney} onClose={onClose} /> : <>
       <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 [scrollbar-gutter:stable] sm:px-6">
         {context.isPending ? <div role="status" className="flex min-h-40 items-center justify-center gap-3 text-sm text-[#626e7a]"><LoaderCircle size={20} className="animate-spin motion-reduce:animate-none" />Preparando seu ponto…</div> : context.isError ? <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs leading-6 text-amber-900"><p className="font-medium">Não foi possível consultar sua jornada.</p><p>Atualize para conferir a próxima marcação e as orientações da empresa.</p><button type="button" disabled={context.isFetching} onClick={() => void context.refetch()} className="mt-3 font-medium underline underline-offset-4 disabled:opacity-50">{context.isFetching ? 'Consultando…' : 'Tentar consultar novamente'}</button></div> : dayEnded ? <div className="py-6 text-center"><CheckCircle2 size={30} className="mx-auto text-[#176e60]" /><h3 className="mt-3 text-base font-semibold">Marcações do dia concluídas</h3><p className="mt-2 text-xs leading-6 text-[#626e7a]">A saída já foi registrada. Confira os horários e as evidências da jornada.</p><button type="button" onClick={goToJourney} className="btn-secondary mt-4">Ver minha jornada<ArrowRight size={14} /></button></div> : <div className="space-y-5">
+          <section className="space-y-2 rounded-lg border border-[#e2e6e9] bg-[#f8faf9] p-3" aria-label="Tipo de marcação">
+            <label htmlFor="remote-record-type" className="block text-xs font-medium text-[#414d59]">Qual ponto você vai registrar agora?</label>
+            <select id="remote-record-type" value={nextType ?? ''} disabled={busy} aria-describedby="remote-record-type-help" className="input-field w-full !text-[13px] max-[640px]:!text-base" onChange={event => {
+              setSelectedRecordType(event.target.value as ClockRecordType);
+              setPlanReviewed(false);
+              setSkipPlan(false);
+              setSubmitError(null);
+            }}>
+              {availableTypes.map(type => <option key={type} value={type}>{clockLabels[type]}</option>)}
+            </select>
+            <p id="remote-record-type-help" className="text-xs leading-5 text-[#626e7a]">Esqueceu um ponto anterior? Escolha a marcação atual e solicite o ajuste do horário esquecido. Não é necessário aguardar a aprovação para continuar.</p>
+            {nextType && nextType !== context.data?.next_record_type && <p role="status" className="text-xs leading-5 text-amber-900">Os pontos anteriores ausentes continuarão pendentes de ajuste.</p>}
+          </section>
           {!showingPlan && <section className="min-w-0 space-y-3" aria-label="Foto e localização do ponto">
             <div className="flex items-center justify-between gap-3">
               <h3 className="flex items-center gap-2 text-[13px] font-medium"><Camera size={16} className="text-[#626e7a]" />Foto do registro</h3>

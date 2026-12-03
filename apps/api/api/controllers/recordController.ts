@@ -21,13 +21,9 @@ import { EmailDeliveryFailure } from '../models/EmailDeliveryFailure.js';
 import { EmailDeliveryLog } from '../models/EmailDeliveryLog.js';
 import { attemptTimeRecordEmail } from '../services/TimeRecordEmailService.js';
 import { RemotePhotoEvidence } from '../models/RemotePhotoEvidence.js';
+import { RECORD_SEQUENCE, getAvailableRecordTypes } from '../utils/timeRecordSequence.js';
 
-const AUTOMATIC_SEQUENCE: Array<'entry' | 'lunch_start' | 'lunch_end' | 'exit'> = [
-  'entry',
-  'lunch_start',
-  'lunch_end',
-  'exit',
-];
+const AUTOMATIC_SEQUENCE: ReadonlyArray<'entry' | 'lunch_start' | 'lunch_end' | 'exit'> = RECORD_SEQUENCE;
 
 const RECORD_TYPE_LABELS: Record<'entry' | 'lunch_start' | 'lunch_end' | 'exit', string> = {
   entry: 'entrada',
@@ -383,7 +379,8 @@ const normalizeManualType = (
   existingRecords: TimeRecord[]
 ): 'entry' | 'lunch_start' | 'lunch_end' | 'exit' => {
   const existingTypes = new Set(existingRecords.map((record) => record.record_type));
-  const expectedType = AUTOMATIC_SEQUENCE.find((type) => !existingTypes.has(type));
+  const availableTypes = getAvailableRecordTypes([...existingTypes]);
+  const expectedType = availableTypes[0];
 
   if (existingTypes.has('exit')) {
     throw new Error('A jornada de hoje já foi encerrada com a saída da empresa.');
@@ -404,11 +401,8 @@ const normalizeManualType = (
     throw new Error(`A marcação de ${RECORD_TYPE_LABELS[requestedType as keyof typeof RECORD_TYPE_LABELS]} já foi registrada hoje.`);
   }
 
-  // A direct exit after entry is valid: the employee worked through the
-  // scheduled lunch and receives those minutes in the time bank.
-  const isDirectExitAfterEntry = expectedType === 'lunch_start' && requestedType === 'exit';
-  if (expectedType && requestedType !== expectedType && !isDirectExitAfterEntry) {
-    throw new Error(`A próxima marcação válida para hoje é "${RECORD_TYPE_LABELS[expectedType]}".`);
+  if (!availableTypes.includes(requestedType as 'entry' | 'lunch_start' | 'lunch_end' | 'exit')) {
+    throw new Error('Esta marcação é anterior a uma etapa já registrada. Solicite um ajuste para corrigir o horário esquecido.');
   }
 
   return requestedType as 'entry' | 'lunch_start' | 'lunch_end' | 'exit';

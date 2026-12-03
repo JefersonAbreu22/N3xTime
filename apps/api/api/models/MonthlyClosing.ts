@@ -26,7 +26,7 @@ MonthlyClosing.init(
       primaryKey: true,
     },
     period_month: {
-      type: DataTypes.STRING(7),
+      type: DataTypes.STRING(10),
       allowNull: false,
       unique: true,
     },
@@ -46,6 +46,11 @@ MonthlyClosing.init(
     snapshot: {
       type: DataTypes.JSON,
       allowNull: true,
+      get() {
+        const value = this.getDataValue('snapshot');
+        if (typeof value !== 'string') return value;
+        try { return JSON.parse(value); } catch { return null; }
+      },
     },
     notes: {
       type: DataTypes.TEXT,

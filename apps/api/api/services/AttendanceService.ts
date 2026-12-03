@@ -20,6 +20,8 @@ import { PayrollAbsenceSettlement } from '../models/PayrollAbsenceSettlement.js'
 import { applyPayrollAbsenceSettlement } from './PayrollAbsenceCalculator.js';
 import { BankHoursCompensation } from '../models/BankHoursCompensation.js';
 import { bankHoursLeaveEffect, bankHoursLeaveView, entryAfterBankHoursLeave } from './BankHoursCompensation.js';
+import { loadScheduleVersions, scheduleForDate } from './UserScheduleService.js';
+import { getClosedPeriodForDate } from '../utils/monthlyClosing.js';
 
 export const AttendanceService = {
   /**
@@ -28,6 +30,9 @@ export const AttendanceService = {
    * ou aprovação de atestados/férias que afetem a data.
    */
   async syncDailySummary(userId: number, dateKey: string, transaction?: Transaction) {
+    if (await getClosedPeriodForDate(dateKey, transaction)) {
+      return AttendanceSummary.findOne({ where: { user_id: userId, date: dateKey }, transaction });
+    }
     // 1. Busca os registros do dia
     const startOfDay = new Date(`${dateKey}T00:00:00`);
     const endOfDay = new Date(`${dateKey}T23:59:59.999`);
@@ -51,7 +56,8 @@ export const AttendanceService = {
 
     if (!user || !user.requires_time_tracking || user.status === 'inactive') return null;
 
-    const schedule = (user as unknown as { schedule?: WorkSchedule }).schedule;
+    await loadScheduleVersions([user], transaction);
+    const schedule = scheduleForDate(user, dateKey);
     const scheduleSummary = getScheduleSummary(schedule);
     const isBeforeHire = Boolean(user.hire_date && dateKey < user.hire_date);
     const isOutsideEmployment = Boolean(

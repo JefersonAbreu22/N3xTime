@@ -6,6 +6,7 @@ import {
   getHrSummary,
   getCumulativeBankHours,
   getMonthlyClosings,
+  previewMonthlyClosing,
   reopenMonthlyClosing,
   getRemoteRecords,
   listPayrollAbsenceSettlements,
@@ -33,6 +34,7 @@ router.get('/attendance', authenticate, getAttendanceReport);
 router.get('/remote-records', authenticate, authorize(['admin', 'manager']), getRemoteRecords);
 router.get('/daily-sheet', authenticate, getDailySheetReport);
 router.get('/monthly-closures', authenticate, authorize(['admin', 'manager']), getMonthlyClosings);
+router.get('/monthly-closures/preview', authenticate, authorize(['admin', 'manager']), previewMonthlyClosing);
 router.post('/monthly-closures/close', authenticate, authorize(['admin']), closeMonthlyClosing);
 router.post('/monthly-closures/reopen', authenticate, authorize(['admin']), reopenMonthlyClosing);
 

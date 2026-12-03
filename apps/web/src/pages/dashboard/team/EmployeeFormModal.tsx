@@ -1,9 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Check, X } from 'lucide-react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { useAuthStore } from '../../../stores/authStore';
-import { usersApi } from '../../../services/usersApi';
+import { usersApi, type TeamUser } from '../../../services/usersApi';
 import { departmentsApi } from '../../../services/departmentsApi';
 import { remoteWorkApi, type RemoteWorkDetailMode } from '../../../services/remoteWorkApi';
 
@@ -16,6 +16,8 @@ const _weekDayOptions = [
   { label: 'Sex', value: 5 },
   { label: 'Sab', value: 6 },
 ];
+
+const scheduleToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
 const normalizeWorkDays = (value: unknown): number[] => {
   if (Array.isArray(value)) return value.map(Number).filter((day) => day >= 0 && day <= 6);
@@ -31,6 +33,7 @@ const normalizeWorkDays = (value: unknown): number[] => {
 };
 
 interface UserFormProps {
+  schedule_versions?: TeamUser['schedule_versions'];
   id?: number;
   name?: string;
   cpf?: string;
@@ -58,6 +61,7 @@ interface UserFormProps {
 
 export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?: UserFormProps; onClose: () => void; onSuccess: () => void }) {
   const auth = useAuthStore();
+  const queryClient = useQueryClient();
   const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialogRef.current?.showModal(); }, []);
   const [userForm, setUserForm] = useState({
@@ -156,11 +160,30 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
   const hasValidNewPassword = passwordRequirements.every((requirement) => requirement.valid);
   const passwordIsValid = user ? userForm.password.length === 0 || hasValidNewPassword : hasValidNewPassword;
 
+  const [scheduleEffectiveFrom, setScheduleEffectiveFrom] = useState(scheduleToday);
+  const [editingScheduledVersion, setEditingScheduledVersion] = useState(false);
+  const schedulePayload = userForm.use_custom_schedule ? {
+    entry_time: userForm.custom_entry_time, exit_time: userForm.custom_exit_time,
+    lunch_duration: Number(userForm.custom_lunch_duration || 0), flexible_lunch: userForm.custom_flexible_lunch,
+    work_days: [...userForm.custom_work_days].sort(),
+    custom_workload: Object.keys(userForm.custom_workload).length ? userForm.custom_workload : null,
+  } : null;
+  const scheduleSignature = (value: typeof schedulePayload) => value ? JSON.stringify({ ...value,
+    work_days: [...value.work_days].sort(), custom_workload: Object.entries(value.custom_workload ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+  }) : 'null';
+  const originalSchedule = user?.schedule ? {
+    entry_time: String(user.schedule.entry_time).slice(0, 5), exit_time: String(user.schedule.exit_time).slice(0, 5),
+    lunch_duration: user.schedule.lunch_duration ?? 60, flexible_lunch: user.schedule.flexible_lunch ?? true,
+    work_days: normalizeWorkDays(user.schedule.work_days), custom_workload: user.schedule.custom_workload ?? null,
+  } : null;
+  const scheduleChanged = !user || editingScheduledVersion || scheduleSignature(schedulePayload) !== scheduleSignature(originalSchedule);
+
   const canSaveUser =
     userForm.name.trim().length >= 3 &&
     userForm.email.trim().length >= 5 &&
     (user || userForm.cpf.trim().length >= 11) &&
     passwordIsValid &&
+    (!user || !scheduleChanged || Boolean(scheduleEffectiveFrom && scheduleEffectiveFrom >= scheduleToday())) &&
     (!userForm.requires_time_tracking || !userForm.remote_clock_in_enabled || userForm.remote_clock_in_justification.trim().length > 5);
 
   const saveUser = useMutation({
@@ -184,20 +207,19 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
         payload.pin_code = userForm.pin_code.trim() ? userForm.pin_code.trim() : null;
       }
 
-      payload.work_schedule = userForm.use_custom_schedule
-        ? {
-            entry_time: userForm.custom_entry_time,
-            exit_time: userForm.custom_exit_time,
-            lunch_duration: Number(userForm.custom_lunch_duration || 0),
-            flexible_lunch: userForm.custom_flexible_lunch,
-            work_days: userForm.custom_work_days,
-            custom_workload: Object.keys(userForm.custom_workload).length > 0 ? userForm.custom_workload : null,
-          }
-        : null;
+      if (scheduleChanged) {
+        payload.work_schedule = userForm.use_custom_schedule
+          ? {
+              entry_time: userForm.custom_entry_time,
+              exit_time: userForm.custom_exit_time,
+              lunch_duration: Number(userForm.custom_lunch_duration || 0),
+              flexible_lunch: userForm.custom_flexible_lunch,
+              work_days: userForm.custom_work_days,
+              custom_workload: Object.keys(userForm.custom_workload).length > 0 ? userForm.custom_workload : null,
+            }
+          : null;
 
-      // Ensure custom_workload is stringified properly when sent to the API
-      if (payload.work_schedule && typeof payload.work_schedule === 'object' && 'custom_workload' in payload.work_schedule) {
-        // do nothing, we send it as an object
+        if (user) payload.schedule_effective_from = scheduleEffectiveFrom;
       }
 
       if (userForm.password) payload.password = userForm.password;
@@ -212,6 +234,11 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
       return usersApi.createEmployee(payload as Parameters<typeof usersApi.createEmployee>[0]);
     },
     onSuccess: async () => {
+      if (scheduleChanged) {
+        void queryClient.invalidateQueries({ queryKey: ['reports'] });
+        void queryClient.invalidateQueries({ queryKey: ['my-point'] });
+        void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      }
       toast.success(user ? 'Colaborador atualizado.' : 'Colaborador cadastrado.');
       onSuccess();
     },
@@ -322,6 +349,26 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
                 Usar jornada customizada
               </label>
             </div>
+
+            {user && <div className="grid gap-4 rounded-xl border border-[#d7e7e3] bg-[#f4f9f7] p-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+              <div><p className="text-sm font-semibold text-[#194b45]">Uma nova jornada, a partir da data certa</p><p className="mt-1 text-xs leading-6 text-[#56716c]">Os dias anteriores mantêm o horário vigente em cada data. Selecione hoje ou uma data futura para a mudança. O saldo acumulado continua preservado.</p></div>
+              <label className="space-y-1.5 text-xs font-medium text-[#194b45]">Início da vigência<input type="date" min={scheduleToday()} value={scheduleEffectiveFrom} onChange={event => setScheduleEffectiveFrom(event.target.value)} className="field-input mt-1 w-full" /><span className="mt-1 block text-[11px] font-normal text-[#56716c]">{scheduleChanged ? 'Aplicada ao salvar a alteração.' : 'Nenhuma alteração de jornada.'}</span></label>
+            </div>}
+
+            {user?.schedule_versions && user.schedule_versions.length > 0 && <details className="rounded-xl border border-[#ece8e8] bg-white">
+              <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-[#414d59]">Histórico de jornadas <span className="ml-2 text-xs font-normal text-[#6e6a6a]">{user.schedule_versions.filter(version => version.effective_from > scheduleToday()).length} programada(s)</span></summary>
+              <ol className="divide-y divide-[#ece8e8] border-t border-[#ece8e8] px-4">
+                {[...user.schedule_versions].reverse().map(version => <li key={version.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                  <div><p className="font-medium text-[#414d59]">{version.effective_from === '1000-01-01' ? 'Jornada anterior à implantação do histórico' : `A partir de ${version.effective_from.split('-').reverse().join('/')}`}</p><p className="mt-1 text-[#6e6a6a]">{version.schedule ? `${version.schedule.entry_time} às ${version.schedule.exit_time} · ${version.schedule.lunch_duration} min de intervalo` : 'Sem jornada definida'}</p></div>
+                  {version.effective_from >= scheduleToday() && <button type="button" className="btn-ghost text-xs" onClick={() => {
+                    const schedule = version.schedule;
+                    setScheduleEffectiveFrom(version.effective_from);
+                    setEditingScheduledVersion(true);
+                    setUserForm(state => ({ ...state, use_custom_schedule: Boolean(schedule), custom_entry_time: schedule?.entry_time ?? '09:00', custom_exit_time: schedule?.exit_time ?? '18:00', custom_lunch_duration: String(schedule?.lunch_duration ?? 60), custom_flexible_lunch: schedule?.flexible_lunch ?? true, custom_work_days: normalizeWorkDays(schedule?.work_days), custom_workload: schedule?.custom_workload ?? {} }));
+                  }}>Editar vigência</button>}
+                </li>)}
+              </ol>
+            </details>}
 
             {userForm.use_custom_schedule && (
               <div className="space-y-4">

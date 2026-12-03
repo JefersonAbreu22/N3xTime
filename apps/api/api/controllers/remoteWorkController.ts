@@ -13,6 +13,7 @@ import { AuditService } from '../services/AuditService.js';
 import { TenantReferenceError } from '../tenancy/tenantReferenceGuard.js';
 import { resolveRemoteWorkRequirement } from '../services/RemoteWorkRequirement.js';
 import { remotePrintFiles, storeRemoteWorkPrints } from '../services/RemoteWorkAttachmentService.js';
+import { getAvailableRecordTypes } from '../utils/timeRecordSequence.js';
 
 const policySchema = z.object({ enabled: z.boolean(), default_details_required: z.boolean().default(true), desktop_notifications_enabled: z.boolean().default(true), reminder_minutes: z.number().int().min(5).max(60).default(10), interval_minutes: z.number().int().min(60).max(240), response_minutes: z.number().int().min(10).max(60), retention_days: z.number().int().min(30).max(730) }).refine(value => value.response_minutes < value.interval_minutes, 'A janela de resposta deve ser menor que o intervalo entre confirmações.');
 const text = z.string().trim().min(10, 'Descreva a atividade com pelo menos 10 caracteres.').max(4000);
@@ -59,10 +60,10 @@ export const getMyRemoteWork = async (req: AuthRequest, res: Response) => {
   const bounds = dateBounds(remoteWorkDate(now));
   const [policy, worker, recent, punches] = await Promise.all([getRemoteWorkPolicy(), User.findByPk(req.user!.id), RemoteWorkSession.findAll({ where: { user_id: req.user!.id, retention_until: { [Op.gt]: now } }, attributes: ['id', 'work_date', 'clock_state', 'submitted_at', 'review_state'], order: [['work_date', 'DESC']], limit: 30 }),
     TimeRecord.findAll({ where: { user_id: req.user!.id, status: { [Op.ne]: 'rejected' }, record_time: { [Op.between]: [bounds.start, bounds.end] } }, attributes: ['record_type'] })]);
-  const types = new Set(punches.map(punch => punch.record_type));
-  const nextRecordType = types.has('exit') ? null : (['entry', 'lunch_start', 'lunch_end', 'exit'] as const).find(type => !types.has(type)) ?? null;
+  const availableRecordTypes = getAvailableRecordTypes(punches.map(punch => punch.record_type));
+  const nextRecordType = availableRecordTypes[0] ?? null;
   const requirement = worker ? resolveRemoteWorkRequirement(worker, policy) : { required: false, mode: 'inherit', reason: 'not_eligible' };
-  return res.json({ success: true, data: { policy: remoteWorkPolicyView(policy), requirement, next_record_type: nextRecordType, session: session ? await serializeRemoteWorkSession(session, now) : null, recent, server_time: now } });
+  return res.json({ success: true, data: { policy: remoteWorkPolicyView(policy), requirement, next_record_type: nextRecordType, available_record_types: availableRecordTypes, session: session ? await serializeRemoteWorkSession(session, now) : null, recent, server_time: now } });
 };
 
 const permitted = async (req: AuthRequest, user: User, permission: 'view_time_records' | 'approve_requests') => req.user?.role === 'admin' || req.user?.role === 'manager' && await isManagerResponsibleForUser(req.user.id, null, user, permission);

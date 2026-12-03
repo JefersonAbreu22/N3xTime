@@ -28,12 +28,14 @@ import { TimeRecord } from './TimeRecord.js';
 import { TenantTransferLog } from './TenantTransferLog.js';
 import { User } from './User.js';
 import { WorkSchedule } from './WorkSchedule.js';
+import { UserScheduleVersion } from './UserScheduleVersion.js';
 
 configureTenantModel(Department);
 configureTenantModel(BiometricEvent);
 configureTenantModel(BiometricSample);
 configureTenantModel(KioskControl, [], true);
 configureTenantModel(WorkSchedule);
+configureTenantModel(UserScheduleVersion);
 configureTenantModel(User, ['cpf', 'registration_number', 'email']);
 configureTenantModel(TimeRecord);
 configureTenantModel(CompanyProfile, [], true);
@@ -58,6 +60,9 @@ configureTenantModel(RemoteWorkAttachment);
 guardTenantReference(User, 'department_id', Department);
 guardTenantReference(User, 'manager_id', User);
 guardTenantReference(User, 'schedule_id', WorkSchedule);
+guardTenantReference(UserScheduleVersion, 'user_id', User);
+guardTenantReference(UserScheduleVersion, 'schedule_id', WorkSchedule);
+guardTenantReference(UserScheduleVersion, 'created_by', User);
 guardTenantReference(TimeRecord, 'user_id', User);
 guardTenantReference(TimeRecord, 'reviewed_by', User);
 guardTenantReference(AttendanceSummary, 'user_id', User);
@@ -155,4 +160,5 @@ export {
   TenantTransferLog,
   User,
   WorkSchedule,
+  UserScheduleVersion,
 };

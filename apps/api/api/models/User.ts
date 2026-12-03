@@ -2,6 +2,7 @@ import { DataTypes, Model } from 'sequelize';
 import { sequelize } from '../config/database.js';
 import { Department } from './Department.js';
 import { WorkSchedule } from './WorkSchedule.js';
+import type { UserScheduleVersion } from './UserScheduleVersion.js';
 
 export type AccessRestrictionType =
   | 'temporary_suspension'
@@ -49,6 +50,7 @@ export class User extends Model {
   declare requires_time_tracking: boolean;
   declare readonly created_at: Date;
   declare schedule?: WorkSchedule | null;
+  declare schedule_versions?: UserScheduleVersion[];
 }
 
 User.init(

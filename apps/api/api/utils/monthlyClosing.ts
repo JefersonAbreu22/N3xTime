@@ -1,8 +1,28 @@
 import { MonthlyClosing } from '../models/MonthlyClosing.js';
-import type { Transaction } from 'sequelize';
+import { Op, type Transaction } from 'sequelize';
 
-const parseDateLike = (value: Date | string) => {
-  if (value instanceof Date) return value;
+export const getClosingPeriodBounds = (key: string) => {
+  const match = /^(\d{4})-(\d{2})(?:-Q([12]))?$/.exec(key);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (year < 2000 || year > 2100 || month < 1 || month > 12) return null;
+  const half = match[3] ? Number(match[3]) : null;
+  return { start: new Date(year, month - 1, half === 2 ? 16 : 1),
+    end: half === 1 ? new Date(year, month - 1, 15, 23, 59, 59, 999) : new Date(year, month, 0, 23, 59, 59, 999) };
+};
+
+export const getClosedPeriodForDate = async (date: string, transaction?: Transaction) => MonthlyClosing.findOne({
+  transaction, where: { status: 'closed', period_start: { [Op.lte]: date }, period_end: { [Op.gte]: date } },
+});
+
+const parseDateLike = (value: Date | string): Date => {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return value;
+    return parseDateLike(new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(value));
+  }
 
   const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (dateOnlyMatch) {
@@ -10,7 +30,7 @@ const parseDateLike = (value: Date | string) => {
     return new Date(Number(year), Number(month) - 1, Number(day), 12, 0, 0, 0);
   }
 
-  return new Date(value);
+  return parseDateLike(new Date(value));
 };
 
 export const getPeriodMonthFromDate = (value: Date | string) => {
@@ -28,16 +48,12 @@ export const assertPeriodOpen = async (
   transaction?: Transaction
 ) => {
   const periodMonth = getPeriodMonthFromDate(value);
-  const closure = await MonthlyClosing.findOne({
-    transaction,
-    where: {
-      period_month: periodMonth,
-      status: 'closed',
-    },
-  });
+  const date = parseDateLike(value);
+  const dateKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const closure = await getClosedPeriodForDate(dateKey, transaction);
 
   if (closure) {
-    throw new Error(`A competência ${periodMonth} está fechada. Reabra o período antes de ${actionLabel}.`);
+    throw new Error(`A competência ${closure.period_month} está fechada. Reabra o período antes de ${actionLabel}.`);
   }
 
   return periodMonth;
