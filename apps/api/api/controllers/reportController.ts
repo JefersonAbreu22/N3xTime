@@ -22,6 +22,18 @@ import { z } from 'zod';
 import { dateOnlySchema } from '../validation/dateOnly.js';
 import { AuditService } from '../services/AuditService.js';
 import { AttendanceService } from '../services/AttendanceService.js';
+import { ReportPeriodValidationError, resolveReportPeriod } from '../utils/reportPeriod.js';
+
+const REPORT_QUERY_BATCH_SIZE = 500;
+
+const findAllInBatches = async <T>(loadBatch: (offset: number, limit: number) => Promise<T[]>) => {
+  const rows: T[] = [];
+  for (let offset = 0; ; offset += REPORT_QUERY_BATCH_SIZE) {
+    const batch = await loadBatch(offset, REPORT_QUERY_BATCH_SIZE);
+    rows.push(...batch);
+    if (batch.length < REPORT_QUERY_BATCH_SIZE) return rows;
+  }
+};
 
 const parseDateInput = (value?: string, endOfDay = false) => {
   if (!value) return null;
@@ -1133,7 +1145,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
     const departmentId = isManagement && req.query.departmentId ? Number(req.query.departmentId) : null;
     const userId = req.query.userId ? Number(req.query.userId) : null;
     
-    const { start, end } = getPeriodBounds(
+    const { start, end } = resolveReportPeriod(
       typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
       typeof req.query.endDate === 'string' ? req.query.endDate : undefined
     );
@@ -1211,7 +1223,7 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
       order: [['target_date', 'DESC'], ['created_at', 'DESC']],
     })) as Array<EmployeeRequest & { requester?: (User & { department?: Department | null }) | null; reviewer?: User | null }>;
 
-    const periodRecords = (await TimeRecord.findAll({
+    const periodRecords = (await findAllInBatches((offset, limit) => TimeRecord.findAll({
       where: {
         user_id: { [Op.in]: userIds },
         record_time: { [Op.between]: [start, end] },
@@ -1229,8 +1241,10 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
           required: false,
         },
       ],
-      order: [['record_time', 'DESC']],
-    })) as Array<TimeRecord & { User?: (User & { department?: Department | null }) | null; reviewer?: User | null }>;
+      order: [['record_time', 'DESC'], ['id', 'DESC']],
+      offset,
+      limit,
+    }))) as Array<TimeRecord & { User?: (User & { department?: Department | null }) | null; reviewer?: User | null }>;
 
     const todayRecords = await TimeRecord.findAll({
       where: {
@@ -1241,14 +1255,16 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
       order: [['record_time', 'ASC']],
     });
 
-    const biometricEvents = await BiometricEvent.findAll({
+    const biometricEvents = await findAllInBatches((offset, limit) => BiometricEvent.findAll({
       where: {
         user_id: { [Op.in]: userIds },
         created_at: { [Op.between]: [start, end] },
         event_type: { [Op.in]: ['pin_fallback', 'verification_failure'] },
       },
-      order: [['created_at', 'DESC']],
-    });
+      order: [['created_at', 'DESC'], ['id', 'DESC']],
+      offset,
+      limit,
+    }));
 
     const todayRecordMap = new Map<number, TimeRecord[]>();
     for (const record of todayRecords) {
@@ -1681,6 +1697,9 @@ export const getHrSummary = async (req: AuthRequest, res: Response) => {
       },
     });
   } catch (error) {
+    if (error instanceof ReportPeriodValidationError) {
+      return res.status(400).json({ success: false, error: error.message });
+    }
     console.error('Get HR summary error:', error);
     return res.status(500).json({ success: false, error: 'Erro ao gerar relatório executivo de RH.' });
   }
@@ -2097,7 +2116,7 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
     const departmentId = isManagement && req.query.departmentId ? Number(req.query.departmentId) : null;
     const userId = req.query.userId ? Number(req.query.userId) : null;
     
-    const { start, end } = getPeriodBounds(
+    const { start, end } = resolveReportPeriod(
       typeof req.query.startDate === 'string' ? req.query.startDate : undefined,
       typeof req.query.endDate === 'string' ? req.query.endDate : undefined
     );
@@ -2116,21 +2135,26 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
     const lateToleranceMinutes = Number(reportingContext.companyProfile?.late_tolerance_minutes ?? 5);
     const lunchToleranceMinutes = Number(reportingContext.companyProfile?.lunch_tolerance_minutes ?? 10);
 
-    const records = (await TimeRecord.findAll({
+    const records = (await findAllInBatches((offset, limit) => TimeRecord.findAll({
       where: {
         user_id: { [Op.in]: userIds },
         record_time: { [Op.between]: [start, end] },
       },
-      order: [['record_time', 'ASC']],
-    })) as TimeRecord[];
+      order: [['record_time', 'ASC'], ['id', 'ASC']],
+      offset,
+      limit,
+    }))) as TimeRecord[];
 
-    const biometricEvents = await BiometricEvent.findAll({
+    const biometricEvents = await findAllInBatches((offset, limit) => BiometricEvent.findAll({
       where: {
         user_id: { [Op.in]: userIds },
         created_at: { [Op.between]: [start, end] },
         event_type: { [Op.in]: ['pin_fallback', 'verification_failure'] },
       },
-    });
+      order: [['created_at', 'ASC'], ['id', 'ASC']],
+      offset,
+      limit,
+    }));
 
     const todayRecords = (await TimeRecord.findAll({
       where: {
@@ -2286,6 +2310,9 @@ export const getAttendanceReport = async (req: AuthRequest, res: Response) => {
       data: rows.sort((a, b) => b.pendingApprovals - a.pendingApprovals || b.biometricFailures - a.biometricFailures || a.name.localeCompare(b.name)),
     });
   } catch (error) {
+    if (error instanceof ReportPeriodValidationError) {
+      return res.status(400).json({ success: false, error: error.message });
+    }
     console.error('Get attendance report error:', error);
     return res.status(500).json({ success: false, error: 'Erro ao gerar relatório de assiduidade.' });
   }

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { BarChart3, CalendarDays, FileText, ShieldCheck, Clock, ClipboardList } from 'lucide-react';
 import { useAuthStore } from '../../../stores/authStore';
+import { normalizeReportDate, reportDateInputLimits, validateReportPeriod } from '../../../utils/reportPeriod';
 import { formatMinutes, todayKey } from '../../../components/dashboard/dashboardUtils';
 import { useQuery } from '@tanstack/react-query';
 import { departmentsApi } from '../../../services/departmentsApi';
@@ -153,11 +154,14 @@ export default function ReportsLayout() {
 
   const [filters, setFilters] = useState(() => {
     const params = new URLSearchParams(location.search);
-    const dateParam = (key: string) => /^\d{4}-\d{2}-\d{2}$/.test(params.get(key) ?? '') ? params.get(key)! : todayKey();
+    const fallbackDate = todayKey();
+    const initialStart = normalizeReportDate(params.get('startDate'), fallbackDate);
+    const initialEnd = normalizeReportDate(params.get('endDate'), fallbackDate);
+    const hasInvalidPeriod = Boolean(validateReportPeriod(initialStart, initialEnd));
     const userId = /^[1-9]\d*$/.test(params.get('userId') ?? '') ? params.get('userId')! : '';
     return {
-      startDate: dateParam('startDate'),
-      endDate: dateParam('endDate'),
+      startDate: hasInvalidPeriod ? fallbackDate : initialStart,
+      endDate: hasInvalidPeriod ? fallbackDate : initialEnd,
       departmentId: '',
       userId,
       dailyUserId: userId,
@@ -166,6 +170,9 @@ export default function ReportsLayout() {
   });
 
   const enabled = auth.user?.role === 'manager' || auth.user?.role === 'admin';
+  const periodError = validateReportPeriod(filters.startDate, filters.endDate);
+  const dateInputLimits = reportDateInputLimits();
+  const reportsEnabled = enabled && !periodError;
   const parsedDepartmentId = filters.departmentId ? Number(filters.departmentId) : null;
   const parsedUserId = filters.userId ? Number(filters.userId) : null;
   const reportYear = Number(filters.startDate.slice(0, 4)) || new Date().getFullYear();
@@ -199,7 +206,7 @@ export default function ReportsLayout() {
       });
       return res;
     },
-    enabled,
+    enabled: reportsEnabled,
   });
 
   const attendance = useQuery({
@@ -213,7 +220,7 @@ export default function ReportsLayout() {
       });
       return res;
     },
-    enabled,
+    enabled: reportsEnabled,
   });
 
   const cumulativeBankHours = useQuery({
@@ -243,7 +250,7 @@ export default function ReportsLayout() {
   const monthlyClosures = useQuery({
     queryKey: ['reports', 'monthly-closures', reportYear],
     queryFn: async () => reportsApi.monthlyClosures(reportYear),
-    enabled,
+    enabled: reportsEnabled,
   });
 
   if (!auth.token) return <div className="py-12 text-center text-slate-500">Faça login para acessar.</div>;
@@ -309,11 +316,11 @@ export default function ReportsLayout() {
           <div className="grid gap-4 md:grid-cols-4 mt-5">
             <div>
               <label className="field-label">Data inicial</label>
-              <input type="date" className="form-control field-input" value={filters.startDate} onChange={(e) => setFilters((state) => ({ ...state, startDate: e.target.value }))} />
+              <input type="date" min={dateInputLimits.min} max={dateInputLimits.max} className="form-control field-input" value={filters.startDate} onChange={(e) => setFilters((state) => ({ ...state, startDate: e.target.value }))} />
             </div>
             <div>
               <label className="field-label">Data final</label>
-              <input type="date" className="form-control field-input" value={filters.endDate} onChange={(e) => setFilters((state) => ({ ...state, endDate: e.target.value }))} />
+              <input type="date" min={dateInputLimits.min} max={dateInputLimits.max} className="form-control field-input" value={filters.endDate} onChange={(e) => setFilters((state) => ({ ...state, endDate: e.target.value }))} />
             </div>
             <div>
               <label className="field-label">Setor</label>
@@ -338,6 +345,7 @@ export default function ReportsLayout() {
               </select>
             </div>
           </div>
+          {periodError && <p role="alert" className="mt-3 text-sm text-red-700">{periodError}</p>}
 
           {parsedUserId && (
             <div className="mt-5 rounded-2xl border border-[#dceaea] bg-[#f8fcfc] p-4">
