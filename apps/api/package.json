@@ -4,6 +4,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "email:daily:demo": "tsx api/scripts/sendDailyAttendanceDemo.ts",
+    "test:daily-attendance-email": "tsx --test api/tests/dailyAttendanceEmail.test.ts api/tests/dailyAttendanceEmailBalance.test.ts",
     "dev": "nodemon",
     "build": "tsc -p tsconfig.json",
     "deploy:prepare": "pnpm run build && pnpm --filter @n3xtime/database db:migrate:deploy",
@@ -26,6 +28,7 @@
     "bcrypt": "^5.1.1",
     "cors": "^2.8.5",
     "dotenv": "^17.2.1",
+    "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.0.0",

@@ -10,6 +10,7 @@ import { connectDatabase } from './models/index.js';
 import { startRemotePhotoRetentionJob } from './services/RemotePhotoRetentionService.js';
 import { releaseAllExpiredRestrictions } from './services/UserAccessService.js';
 import { startRemoteWorkRetentionJob } from './services/RemoteWorkRetentionService.js';
+import { startDailyAttendanceEmailJobs } from './services/DailyAttendanceEmailService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,6 +39,7 @@ const startServer = async () => {
     await releaseAllExpiredRestrictions();
     const remotePhotoRetentionJob = startRemotePhotoRetentionJob();
     const remoteWorkRetentionJob = startRemoteWorkRetentionJob();
+    const dailyAttendanceEmailJobs = startDailyAttendanceEmailJobs();
     const accessRestrictionTimer = setInterval(() => {
       releaseAllExpiredRestrictions().catch((error) => console.error('Erro ao reativar acessos expirados:', error));
     }, 60_000);
@@ -60,6 +62,7 @@ const startServer = async () => {
       clearInterval(accessRestrictionTimer);
       remotePhotoRetentionJob.stop();
       remoteWorkRetentionJob.stop();
+      dailyAttendanceEmailJobs.stop();
       server.close(() => {
         console.log('Server closed');
         process.exit(0);
@@ -71,6 +74,7 @@ const startServer = async () => {
       clearInterval(accessRestrictionTimer);
       remotePhotoRetentionJob.stop();
       remoteWorkRetentionJob.stop();
+      dailyAttendanceEmailJobs.stop();
       server.close(() => {
         console.log('Server closed');
         process.exit(0);

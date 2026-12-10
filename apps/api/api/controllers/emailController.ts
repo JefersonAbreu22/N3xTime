@@ -6,6 +6,47 @@ import { User } from '../models/User.js';
 import { AuditService } from '../services/AuditService.js';
 import { SmtpDiagnosticError, sendSmtpDiagnosticEmail } from '../services/SmtpDiagnosticService.js';
 import { getSmtpConfigurationStatus } from '../services/SmtpService.js';
+import { DailyAttendanceEmail } from '../models/DailyAttendanceEmail.js';
+import { attemptDailyAttendanceEmail, isDailyAttendanceEmailEnabled, MAX_AUTOMATIC_ATTEMPTS, DAILY_ATTENDANCE_RETRY_MINUTES } from '../services/DailyAttendanceEmailService.js';
+import { DAILY_ATTENDANCE_CRON, DAILY_ATTENDANCE_TIME_ZONE } from '../services/DailyAttendanceReportService.js';
+import { dateOnlySchema } from '../validation/dateOnly.js';
+
+const dailyEmailFields = ['id', 'leader_id', 'report_date', 'recipient', 'status', 'attempt_count', 'employee_count', 'no_marks_count',
+  'attempted_at', 'next_attempt_at', 'sent_at', 'message_id', 'smtp_response', 'smtp_code', 'error_message', 'created_at', 'updated_at'];
+
+export const getDailyAttendanceEmails = async (req: AuthRequest, res: Response) => {
+  const query = z.object({ date: dateOnlySchema.optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }).safeParse(req.query);
+  if (!query.success) return res.status(400).json({ success: false, error: 'Informe uma data e um limite válidos.' });
+  try {
+    const logs = await DailyAttendanceEmail.findAll({
+      where: query.data.date ? { report_date: query.data.date } : {}, attributes: dailyEmailFields,
+      include: [{ model: User, as: 'leader', attributes: ['id', 'name'], required: false }],
+      order: [['report_date', 'DESC'], ['id', 'DESC']], limit: query.data.limit,
+    });
+    const smtp = getSmtpConfigurationStatus();
+    return res.json({ success: true, data: { enabled: isDailyAttendanceEmailEnabled(), time: '22:30', timezone: DAILY_ATTENDANCE_TIME_ZONE,
+      cron: DAILY_ATTENDANCE_CRON, smtpConfigured: smtp.configured, from: smtp.from, maxAutomaticAttempts: MAX_AUTOMATIC_ATTEMPTS, retryMinutes: DAILY_ATTENDANCE_RETRY_MINUTES, logs } });
+  } catch (error) {
+    console.error('Daily attendance email history failed:', (error as Error).message);
+    return res.status(500).json({ success: false, error: 'Não foi possível consultar os relatórios diários. Verifique se a migration foi aplicada.' });
+  }
+};
+
+export const retryDailyAttendanceEmail = async (req: AuthRequest, res: Response) => {
+  const input = z.object({ id: z.coerce.number().int().positive(), acknowledgeDuplicateRisk: z.boolean().default(false) })
+    .safeParse({ id: req.params.id, acknowledgeDuplicateRisk: req.body?.acknowledgeDuplicateRisk });
+  if (!input.success) return res.status(400).json({ success: false, error: 'Envio ou confirmação inválidos.' });
+  try {
+    const row = await attemptDailyAttendanceEmail(input.data.id, { manual: true, acknowledgeDuplicateRisk: input.data.acknowledgeDuplicateRisk });
+    await AuditService.log({ user_id: req.user!.id, action: 'RETRY_DAILY_ATTENDANCE_EMAIL', entity_name: 'daily_attendance_emails', entity_id: row!.id,
+      new_value: { status: row!.status, recipient: row!.recipient, report_date: row!.report_date, acknowledged_duplicate_risk: input.data.acknowledgeDuplicateRisk } }, req);
+    return res.json({ success: true, data: { id: row!.id, status: row!.status }, message: row!.status === 'sent' ? 'Relatório aceito pelo servidor SMTP.' : 'Tentativa registrada. Confira o resultado no histórico.' });
+  } catch (error) {
+    const status = (error as { statusCode?: number }).statusCode;
+    return res.status(status === 404 || status === 409 ? status : 500).json({ success: false,
+      error: status === 404 || status === 409 ? (error as Error).message : 'Não foi possível repetir o envio do relatório.' });
+  }
+};
 
 const testEmailSchema = z.object({
   recipient: z.string().trim().email('Informe um e-mail válido.').max(255),

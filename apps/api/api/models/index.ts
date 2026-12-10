@@ -14,6 +14,7 @@ import { DepartmentHierarchyLevel } from './DepartmentHierarchyLevel.js';
 import { DepartmentLeaderAssignment } from './DepartmentLeaderAssignment.js';
 import { EmailDeliveryFailure } from './EmailDeliveryFailure.js';
 import { EmailDeliveryLog } from './EmailDeliveryLog.js';
+import { DailyAttendanceEmail } from './DailyAttendanceEmail.js';
 import { EmployeeRequest } from './EmployeeRequest.js';
 import { Holiday } from './Holiday.js';
 import { KioskControl } from './KioskControl.js';
@@ -48,6 +49,7 @@ configureTenantModel(AttendanceSummary);
 configureTenantModel(AuditLog);
 configureTenantModel(EmailDeliveryFailure);
 configureTenantModel(EmailDeliveryLog);
+configureTenantModel(DailyAttendanceEmail);
 configureTenantModel(RemotePhotoEvidence);
 configureTenantModel(DepartmentHierarchyLevel);
 configureTenantModel(DepartmentLeaderAssignment);
@@ -87,6 +89,7 @@ guardTenantReference(EmailDeliveryFailure, 'record_id', TimeRecord);
 guardTenantReference(EmailDeliveryFailure, 'user_id', User);
 guardTenantReference(EmailDeliveryLog, 'record_id', TimeRecord);
 guardTenantReference(EmailDeliveryLog, 'user_id', User);
+guardTenantReference(DailyAttendanceEmail, 'leader_id', User);
 guardTenantReference(RemotePhotoEvidence, 'record_id', TimeRecord);
 guardTenantReference(DepartmentHierarchyLevel, 'department_id', Department);
 guardTenantReference(DepartmentLeaderAssignment, 'department_id', Department);
@@ -147,6 +150,7 @@ export {
   DepartmentLeaderAssignment,
   EmailDeliveryFailure,
   EmailDeliveryLog,
+  DailyAttendanceEmail,
   EmployeeRequest,
   Holiday,
   KioskControl,

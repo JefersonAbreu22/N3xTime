@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { Op } from 'sequelize';
 import type { Response } from 'express';
 import type { AuthRequest } from '../middlewares/authMiddleware.js';
-import { AttendanceSummary, CompanyProfile, Holiday, EmployeeRequest, TimeRecord, User, BiometricEvent, PayrollAbsenceSettlement } from '../models/index.js';
+import { AttendanceSummary, BankHoursCompensation, CompanyProfile, DepartmentLeaderAssignment, Holiday, EmployeeRequest, MonthlyClosing, TimeRecord, User, UserScheduleVersion, WorkSchedule, BiometricEvent, PayrollAbsenceSettlement } from '../models/index.js';
 import { sequelize } from '../config/database.js';
 import { runWithTenant, getTenantContext } from '../tenancy/tenantContext.js';
 import { AuditService } from '../services/AuditService.js';
@@ -18,11 +18,11 @@ test('quitação: autorização, idempotência, baixa parcial, estorno e saldo n
   const audit: string[] = [];
   let locks = 0;
   let savedSummary: any;
-  const employee = {
+  const employee = User.build({
     id: 20, company_id: 1, name: 'Colaboradora', role: 'employee', status: 'active', requires_time_tracking: true,
     hire_date: '2026-01-05', department_id: null, manager_id: null,
-    schedule: { entry_time: '08:00', exit_time: '17:00', lunch_duration: 60, work_days: [1, 2, 3, 4, 5] },
-  };
+  });
+  employee.schedule = WorkSchedule.build({ entry_time: '08:00', exit_time: '17:00', lunch_duration: 60, work_days: [1, 2, 3, 4, 5] });
   const companyId = () => getTenantContext()?.companyId;
   const visibleRows = () => rows.filter(row => row.company_id === companyId());
   t.mock.method(User, 'findOne', async (options: any) =>
@@ -37,6 +37,13 @@ test('quitação: autorização, idempotência, baixa parcial, estorno e saldo n
     return [employee] as any;
   });
   t.mock.method(CompanyProfile, 'findOne', async () => null);
+  t.mock.method(UserScheduleVersion, 'findAll', async () => []);
+  t.mock.method(MonthlyClosing, 'findOne', async () => null);
+  t.mock.method(MonthlyClosing, 'findAll', async () => []);
+  t.mock.method(BankHoursCompensation, 'findAll', async () => []);
+  t.mock.method(BankHoursCompensation, 'sum', async () => 0);
+  t.mock.method(DepartmentLeaderAssignment, 'findAll', async () => []);
+  t.mock.method(DepartmentLeaderAssignment, 'count', async () => 0);
   t.mock.method(TimeRecord, 'findAll', async () => []);
   t.mock.method(BiometricEvent, 'findAll', async () => []);
   t.mock.method(Holiday, 'findAll', async () => []);

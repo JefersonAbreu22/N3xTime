@@ -7,6 +7,15 @@ enum ActiveInactiveStatus {
   inactive
 }
 
+enum DailyAttendanceEmailStatus {
+  pending
+  sending
+  sent
+  failed
+  uncertain
+  skipped
+}
+
 enum UserStatus {
   active
   suspended
@@ -141,6 +150,7 @@ enum WorkType {
 }
 
 model Company {
+  daily_attendance_emails DailyAttendanceEmail[]
   user_schedule_versions UserScheduleVersion[]
   remote_work_attachments RemoteWorkAttachment[]
   remote_work_policy RemoteWorkPolicy?
@@ -245,6 +255,7 @@ model WorkSchedule {
 }
 
 model User {
+  daily_attendance_emails DailyAttendanceEmail[]
   schedule_versions UserScheduleVersion[] @relation("UserScheduleOwner")
   created_schedule_versions UserScheduleVersion[] @relation("UserScheduleCreator")
   remote_work_sessions RemoteWorkSession[]
@@ -519,6 +530,36 @@ model EmailDeliveryFailure {
   @@index([attempted_at], map: "email_delivery_failures_attempted_at")
   @@index([company_id], map: "email_delivery_failures_company_id")
   @@map("email_delivery_failures")
+}
+
+model DailyAttendanceEmail {
+  id              Int @id @default(autoincrement())
+  company_id      Int
+  leader_id       Int
+  report_date     DateTime @db.Date
+  recipient       String? @db.VarChar(255)
+  status          DailyAttendanceEmailStatus @default(pending)
+  payload         Json?
+  attempt_count   Int @default(0)
+  employee_count  Int @default(0)
+  no_marks_count  Int @default(0)
+  attempted_at    DateTime? @db.DateTime(0)
+  next_attempt_at DateTime? @db.DateTime(0)
+  sent_at         DateTime? @db.DateTime(0)
+  message_id      String? @db.VarChar(255)
+  smtp_response   String? @db.Text
+  smtp_code       String? @db.VarChar(80)
+  error_message   String? @db.Text
+  created_at      DateTime @default(now()) @db.DateTime(0)
+  updated_at      DateTime @updatedAt @db.DateTime(0)
+  company         Company @relation(fields: [company_id], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "daily_attendance_emails_company_fk")
+  leader          User @relation(fields: [leader_id], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "daily_attendance_emails_leader_fk")
+
+  @@unique([company_id, leader_id, report_date], map: "daily_attendance_emails_leader_date")
+  @@index([company_id], map: "daily_attendance_emails_company_id")
+  @@index([company_id, status, next_attempt_at], map: "daily_attendance_emails_queue")
+  @@index([leader_id], map: "daily_attendance_emails_leader_id")
+  @@map("daily_attendance_emails")
 }
 
 model EmailDeliveryLog {

@@ -132,8 +132,11 @@ As referências completas ficam em [apps/api/.env.example](apps/api/.env.example
 | `APP_PUBLIC_URL` | URL pública usada em links como redefinição de senha. |
 | `SMTP_*` | Envio de e-mails transacionais. |
 | `DISABLE_TIME_RECORD_EMAIL` | Use `false` para enviar comprovantes de ponto; quando `true`, cada tentativa bloqueada aparece em Falhas de e-mail. |
+| `DISABLE_DAILY_ATTENDANCE_EMAIL` | Padrão `false`. Envia o ponto diário de cada equipe ao e-mail do líder às 22h30 (`America/Sao_Paulo`), com tabela e XLSX. Exige a migration `20261210120000_daily_attendance_emails`. |
 | `KIOSK_ACCESS_KEY` | Chave de bootstrap do quiosque da empresa inicial. |
 | `VITE_API_BASE_URL` | Endereço da API usado pelo frontend em desenvolvimento. |
+
+Os relatórios diários respeitam a hierarquia e a permissão `view_time_records`, incluindo colaboradores sem marcações. O agendador roda na API persistente; se ela voltar após as 22h30, recupera o envio do mesmo dia. Falhas têm até três tentativas automáticas, com intervalo de dez minutos. O painel **Falhas de e-mail** também mostra esses relatórios e permite repetir falhas; resultados SMTP incertos exigem confirmação para evitar duplicidade. Não é necessário alterar o SMTP existente.
 
 Nunca versione arquivos `.env`, dumps de banco, uploads ou credenciais.
 

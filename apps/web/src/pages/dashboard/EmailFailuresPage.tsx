@@ -3,6 +3,7 @@ import { CheckCircle2, MailWarning, RefreshCw } from 'lucide-react';
 import { recordsApi } from '../../services/recordsApi';
 import { useAuthStore } from '../../stores/authStore';
 import { recordTypeLabel } from '../../components/dashboard/dashboardUtils';
+import DailyAttendanceEmailPanel from '../../components/dashboard/DailyAttendanceEmailPanel';
 
 const methodLabels: Record<string, string> = { facial: 'Facial', pin: 'PIN', manual: 'Manual', web: 'Remoto/web' };
 const formatDateTime = (value?: string) => value ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'medium' }).format(new Date(value)) : '—';
@@ -20,7 +21,7 @@ export default function EmailFailuresPage() {
   const configurationBlockedCount = logs.filter((log) => log.smtp_code === 'EMAIL_DISABLED').length;
   const isFetching = failuresQuery.isFetching || logsQuery.isFetching;
 
-  return <div className="space-y-6"><section className="surface-panel p-5">
+  return <div className="space-y-6"><DailyAttendanceEmailPanel /><section className="surface-panel p-5">
     <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between"><div>
       <div className="flex items-center gap-2 text-[#b43737]"><MailWarning size={20} /><span className="text-xs font-bold uppercase tracking-[0.18em]">Auditoria de notificações</span></div>
       <h1 className="mt-2 text-2xl font-bold text-[#191717]">Envios de comprovantes por e-mail</h1>
