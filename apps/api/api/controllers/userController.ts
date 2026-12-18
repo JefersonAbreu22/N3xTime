@@ -183,7 +183,6 @@ const upsertUserSchedule = async ({
   }) : 'null';
   const nextSummary = buildWorkScheduleSummary(scheduleValues ? WorkSchedule.build(scheduleValues) : selected);
   if (!initial && normalized(buildWorkScheduleSummary(baseline)) === normalized(nextSummary)) return null;
-  if (!initial && effectiveFrom < bankHoursToday()) throw Object.assign(new Error('A nova jornada deve começar hoje ou em uma data futura. O histórico anterior será preservado.'), { statusCode: 409 });
   await assertPeriodOpen(effectiveFrom, 'alterar a jornada do colaborador', transaction);
 
   if (!versions.length && !initial) {

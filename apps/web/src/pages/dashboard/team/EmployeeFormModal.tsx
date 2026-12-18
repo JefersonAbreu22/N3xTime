@@ -183,7 +183,7 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
     userForm.email.trim().length >= 5 &&
     (user || userForm.cpf.trim().length >= 11) &&
     passwordIsValid &&
-    (!user || !scheduleChanged || Boolean(scheduleEffectiveFrom && scheduleEffectiveFrom >= scheduleToday())) &&
+    (!user || !scheduleChanged || Boolean(scheduleEffectiveFrom)) &&
     (!userForm.requires_time_tracking || !userForm.remote_clock_in_enabled || userForm.remote_clock_in_justification.trim().length > 5);
 
   const saveUser = useMutation({
@@ -351,8 +351,8 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
             </div>
 
             {user && <div className="grid gap-4 rounded-xl border border-[#d7e7e3] bg-[#f4f9f7] p-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
-              <div><p className="text-sm font-semibold text-[#194b45]">Uma nova jornada, a partir da data certa</p><p className="mt-1 text-xs leading-6 text-[#56716c]">Os dias anteriores mantêm o horário vigente em cada data. Selecione hoje ou uma data futura para a mudança. O saldo acumulado continua preservado.</p></div>
-              <label className="space-y-1.5 text-xs font-medium text-[#194b45]">Início da vigência<input type="date" min={scheduleToday()} value={scheduleEffectiveFrom} onChange={event => setScheduleEffectiveFrom(event.target.value)} className="field-input mt-1 w-full" /><span className="mt-1 block text-[11px] font-normal text-[#56716c]">{scheduleChanged ? 'Aplicada ao salvar a alteração.' : 'Nenhuma alteração de jornada.'}</span></label>
+              <div><p className="text-sm font-semibold text-[#194b45]">Vigência da jornada</p><p className="mt-1 text-xs leading-6 text-[#56716c]">Informe a data em que o novo horário começou ou vai começar. Para iniciar a jornada em uma competência fechada, reabra o período.</p></div>
+              <label className="space-y-1.5 text-xs font-medium text-[#194b45]">Início da vigência<input type="date" value={scheduleEffectiveFrom} onChange={event => setScheduleEffectiveFrom(event.target.value)} className="field-input mt-1 w-full" /><span className="mt-1 block text-[11px] font-normal text-[#56716c]">{scheduleChanged ? 'Aplicada ao salvar a alteração.' : 'Nenhuma alteração de jornada.'}</span></label>
             </div>}
 
             {user?.schedule_versions && user.schedule_versions.length > 0 && <details className="rounded-xl border border-[#ece8e8] bg-white">
