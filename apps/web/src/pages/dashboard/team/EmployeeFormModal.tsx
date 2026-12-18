@@ -18,6 +18,8 @@ const _weekDayOptions = [
 ];
 
 const scheduleToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const legacyScheduleDate = '1000-01-01';
+type ScheduleVersion = NonNullable<TeamUser['schedule_versions']>[number];
 
 const normalizeWorkDays = (value: unknown): number[] => {
   if (Array.isArray(value)) return value.map(Number).filter((day) => day >= 0 && day <= 6);
@@ -50,7 +52,7 @@ interface UserFormProps {
     lunch_duration?: number;
     flexible_lunch?: boolean;
     work_days?: number[] | string;
-    custom_workload?: Record<number, number> | null;
+    custom_workload?: Record<number, number> | string | null;
   };
   remote_clock_in_enabled?: boolean;
   remote_work_detail_mode?: RemoteWorkDetailMode;
@@ -59,7 +61,24 @@ interface UserFormProps {
   requires_time_tracking?: boolean;
 }
 
-export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?: UserFormProps; onClose: () => void; onSuccess: () => void }) {
+const normalizeWorkload = (value: NonNullable<UserFormProps['schedule']>['custom_workload']) => {
+  if (typeof value === 'string') {
+    try { return JSON.parse(value) as Record<number, number> | null; } catch { return null; }
+  }
+  return value ?? null;
+};
+
+const scheduleFormValues = (schedule?: UserFormProps['schedule'] | null) => ({
+  use_custom_schedule: Boolean(schedule),
+  custom_entry_time: schedule?.entry_time ? String(schedule.entry_time).slice(0, 5) : '09:00',
+  custom_exit_time: schedule?.exit_time ? String(schedule.exit_time).slice(0, 5) : '18:00',
+  custom_lunch_duration: String(schedule?.lunch_duration ?? 60),
+  custom_flexible_lunch: schedule?.flexible_lunch ?? true,
+  custom_work_days: normalizeWorkDays(schedule?.work_days),
+  custom_workload: normalizeWorkload(schedule?.custom_workload) ?? {},
+});
+
+export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?: UserFormProps; onClose: () => void; onSuccess: () => void | Promise<void> }) {
   const auth = useAuthStore();
   const queryClient = useQueryClient();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -75,20 +94,7 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
     department_id: user?.department_id || '',
     pin_code: user?.pin_code || '',
     status: user?.status || 'active',
-    use_custom_schedule: Boolean(user?.schedule),
-    custom_entry_time: user?.schedule?.entry_time ? String(user.schedule.entry_time).slice(0, 5) : '09:00',
-    custom_exit_time: user?.schedule?.exit_time ? String(user.schedule.exit_time).slice(0, 5) : '18:00',
-    custom_lunch_duration: String(user?.schedule?.lunch_duration ?? 60),
-    custom_flexible_lunch: user?.schedule?.flexible_lunch ?? true,
-    custom_work_days: normalizeWorkDays(user?.schedule?.work_days),
-    custom_workload: (() => {
-      const cw = user?.schedule?.custom_workload;
-      if (!cw) return {};
-      if (typeof cw === 'string') {
-        try { return JSON.parse(cw); } catch { return {}; }
-      }
-      return cw;
-    })(),
+    ...scheduleFormValues(user?.schedule),
     remote_clock_in_enabled: user?.remote_clock_in_enabled ?? false,
     remote_work_detail_mode: user?.remote_work_detail_mode ?? 'inherit' as RemoteWorkDetailMode,
     remote_clock_in_justification: user?.remote_clock_in_justification || '',
@@ -109,20 +115,7 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
         department_id: user.department_id || '',
         pin_code: user.pin_code || '',
         status: user.status || 'active',
-        use_custom_schedule: Boolean(user.schedule),
-        custom_entry_time: user.schedule?.entry_time ? String(user.schedule.entry_time).slice(0, 5) : '09:00',
-        custom_exit_time: user.schedule?.exit_time ? String(user.schedule.exit_time).slice(0, 5) : '18:00',
-        custom_lunch_duration: String(user.schedule?.lunch_duration ?? 60),
-        custom_flexible_lunch: user.schedule?.flexible_lunch ?? true,
-        custom_work_days: normalizeWorkDays(user.schedule?.work_days),
-        custom_workload: (() => {
-          const cw = user.schedule?.custom_workload;
-          if (!cw) return {};
-          if (typeof cw === 'string') {
-            try { return JSON.parse(cw); } catch { return {}; }
-          }
-          return cw;
-        })(),
+        ...scheduleFormValues(user.schedule),
         remote_clock_in_enabled: user.remote_clock_in_enabled ?? false,
         remote_work_detail_mode: user.remote_work_detail_mode ?? 'inherit',
         remote_clock_in_justification: user.remote_clock_in_justification || '',
@@ -160,8 +153,12 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
   const hasValidNewPassword = passwordRequirements.every((requirement) => requirement.valid);
   const passwordIsValid = user ? userForm.password.length === 0 || hasValidNewPassword : hasValidNewPassword;
 
-  const [scheduleEffectiveFrom, setScheduleEffectiveFrom] = useState(scheduleToday);
-  const [editingScheduledVersion, setEditingScheduledVersion] = useState(false);
+  const [scheduleDateOverride, setScheduleDateOverride] = useState<string>();
+  const [editingScheduleVersion, setEditingScheduleVersion] = useState<ScheduleVersion | null>(null);
+  const [creatingScheduleVersion, setCreatingScheduleVersion] = useState(false);
+  const today = scheduleToday();
+  const scheduleHistory = [...(user?.schedule_versions ?? [])].reverse();
+  const activeVersion = scheduleHistory.find(version => version.effective_from !== legacyScheduleDate && version.effective_from <= today);
   const schedulePayload = userForm.use_custom_schedule ? {
     entry_time: userForm.custom_entry_time, exit_time: userForm.custom_exit_time,
     lunch_duration: Number(userForm.custom_lunch_duration || 0), flexible_lunch: userForm.custom_flexible_lunch,
@@ -171,12 +168,20 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
   const scheduleSignature = (value: typeof schedulePayload) => value ? JSON.stringify({ ...value,
     work_days: [...value.work_days].sort(), custom_workload: Object.entries(value.custom_workload ?? {}).sort(([a], [b]) => a.localeCompare(b)),
   }) : 'null';
-  const originalSchedule = user?.schedule ? {
-    entry_time: String(user.schedule.entry_time).slice(0, 5), exit_time: String(user.schedule.exit_time).slice(0, 5),
-    lunch_duration: user.schedule.lunch_duration ?? 60, flexible_lunch: user.schedule.flexible_lunch ?? true,
-    work_days: normalizeWorkDays(user.schedule.work_days), custom_workload: user.schedule.custom_workload ?? null,
+  const savedSchedule = editingScheduleVersion ? editingScheduleVersion.schedule : user?.schedule;
+  const originalSchedule = savedSchedule ? {
+    entry_time: String(savedSchedule.entry_time).slice(0, 5), exit_time: String(savedSchedule.exit_time).slice(0, 5),
+    lunch_duration: savedSchedule.lunch_duration ?? 60, flexible_lunch: savedSchedule.flexible_lunch ?? true,
+    work_days: normalizeWorkDays(savedSchedule.work_days), custom_workload: normalizeWorkload(savedSchedule.custom_workload),
   } : null;
-  const scheduleChanged = !user || editingScheduledVersion || scheduleSignature(schedulePayload) !== scheduleSignature(originalSchedule);
+  const scheduleDetailsChanged = scheduleSignature(schedulePayload) !== scheduleSignature(originalSchedule);
+  const savedEffectiveFrom = (editingScheduleVersion ?? activeVersion)?.effective_from ?? '';
+  const scheduleEffectiveFrom = scheduleDateOverride ?? ((scheduleDetailsChanged || creatingScheduleVersion) && !editingScheduleVersion ? today : savedEffectiveFrom);
+  const scheduleDateChanged = scheduleDateOverride !== undefined && scheduleEffectiveFrom !== savedEffectiveFrom;
+  const correctsActiveVersion = !creatingScheduleVersion && activeVersion && scheduleDateChanged &&
+    (!scheduleDetailsChanged || scheduleEffectiveFrom < activeVersion.effective_from);
+  const versionToUpdate = editingScheduleVersion ?? (correctsActiveVersion ? activeVersion : undefined);
+  const scheduleChanged = !user || scheduleDetailsChanged || scheduleDateChanged;
 
   const canSaveUser =
     userForm.name.trim().length >= 3 &&
@@ -207,19 +212,10 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
         payload.pin_code = userForm.pin_code.trim() ? userForm.pin_code.trim() : null;
       }
 
-      if (scheduleChanged) {
-        payload.work_schedule = userForm.use_custom_schedule
-          ? {
-              entry_time: userForm.custom_entry_time,
-              exit_time: userForm.custom_exit_time,
-              lunch_duration: Number(userForm.custom_lunch_duration || 0),
-              flexible_lunch: userForm.custom_flexible_lunch,
-              work_days: userForm.custom_work_days,
-              custom_workload: Object.keys(userForm.custom_workload).length > 0 ? userForm.custom_workload : null,
-            }
-          : null;
-
-        if (user) payload.schedule_effective_from = scheduleEffectiveFrom;
+      if (!user || scheduleDetailsChanged) payload.work_schedule = schedulePayload;
+      if (user && scheduleChanged) {
+        payload.schedule_effective_from = scheduleEffectiveFrom;
+        if (versionToUpdate) payload.schedule_version_id = versionToUpdate.id;
       }
 
       if (userForm.password) payload.password = userForm.password;
@@ -238,9 +234,10 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
         void queryClient.invalidateQueries({ queryKey: ['reports'] });
         void queryClient.invalidateQueries({ queryKey: ['my-point'] });
         void queryClient.invalidateQueries({ queryKey: ['overview'] });
+        void queryClient.invalidateQueries({ queryKey: ['analytics'] });
       }
+      await onSuccess();
       toast.success(user ? 'Colaborador atualizado.' : 'Colaborador cadastrado.');
-      onSuccess();
     },
     onError: (error: unknown) => {
       const apiError = error as { response?: { data?: { error?: string } } };
@@ -351,20 +348,31 @@ export default function EmployeeFormModal({ user, onClose, onSuccess }: { user?:
             </div>
 
             {user && <div className="grid gap-4 rounded-xl border border-[#d7e7e3] bg-[#f4f9f7] p-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
-              <div><p className="text-sm font-semibold text-[#194b45]">Vigência da jornada</p><p className="mt-1 text-xs leading-6 text-[#56716c]">Informe a data em que o novo horário começou ou vai começar. Para iniciar a jornada em uma competência fechada, reabra o período.</p></div>
-              <label className="space-y-1.5 text-xs font-medium text-[#194b45]">Início da vigência<input type="date" value={scheduleEffectiveFrom} onChange={event => setScheduleEffectiveFrom(event.target.value)} className="field-input mt-1 w-full" /><span className="mt-1 block text-[11px] font-normal text-[#56716c]">{scheduleChanged ? 'Aplicada ao salvar a alteração.' : 'Nenhuma alteração de jornada.'}</span></label>
+              <div>
+                <p className="text-sm font-semibold text-[#194b45]">{creatingScheduleVersion ? 'Nova jornada' : 'Vigência da jornada'}</p>
+                <p className="mt-1 text-xs leading-6 text-[#56716c]">{versionToUpdate ? 'As alterações serão aplicadas à jornada selecionada no histórico.' : 'Informe a data em que o novo horário começou ou vai começar.'}</p>
+                {(activeVersion || editingScheduleVersion) && !creatingScheduleVersion && <button type="button" className="btn-ghost mt-1 text-xs" onClick={() => {
+                  if (editingScheduleVersion) {
+                    setScheduleDateOverride(undefined);
+                    setUserForm(state => ({ ...state, ...scheduleFormValues(user.schedule) }));
+                  }
+                  setEditingScheduleVersion(null);
+                  setCreatingScheduleVersion(true);
+                }}>Nova jornada</button>}
+              </div>
+              <label className="space-y-1.5 text-xs font-medium text-[#194b45]">Início da vigência<input type="date" min="1900-01-01" value={scheduleEffectiveFrom} onChange={event => setScheduleDateOverride(event.target.value)} className="field-input mt-1 w-full" /></label>
             </div>}
 
-            {user?.schedule_versions && user.schedule_versions.length > 0 && <details className="rounded-xl border border-[#ece8e8] bg-white">
-              <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-[#414d59]">Histórico de jornadas <span className="ml-2 text-xs font-normal text-[#6e6a6a]">{user.schedule_versions.filter(version => version.effective_from > scheduleToday()).length} programada(s)</span></summary>
+            {scheduleHistory.length > 0 && <details className="rounded-xl border border-[#ece8e8] bg-white">
+              <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-[#414d59]">Histórico de jornadas <span className="ml-2 text-xs font-normal text-[#6e6a6a]">{scheduleHistory.filter(version => version.effective_from > today).length} programada(s)</span></summary>
               <ol className="divide-y divide-[#ece8e8] border-t border-[#ece8e8] px-4">
-                {[...user.schedule_versions].reverse().map(version => <li key={version.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
-                  <div><p className="font-medium text-[#414d59]">{version.effective_from === '1000-01-01' ? 'Jornada anterior à implantação do histórico' : `A partir de ${version.effective_from.split('-').reverse().join('/')}`}</p><p className="mt-1 text-[#6e6a6a]">{version.schedule ? `${version.schedule.entry_time} às ${version.schedule.exit_time} · ${version.schedule.lunch_duration} min de intervalo` : 'Sem jornada definida'}</p></div>
-                  {version.effective_from >= scheduleToday() && <button type="button" className="btn-ghost text-xs" onClick={() => {
-                    const schedule = version.schedule;
-                    setScheduleEffectiveFrom(version.effective_from);
-                    setEditingScheduledVersion(true);
-                    setUserForm(state => ({ ...state, use_custom_schedule: Boolean(schedule), custom_entry_time: schedule?.entry_time ?? '09:00', custom_exit_time: schedule?.exit_time ?? '18:00', custom_lunch_duration: String(schedule?.lunch_duration ?? 60), custom_flexible_lunch: schedule?.flexible_lunch ?? true, custom_work_days: normalizeWorkDays(schedule?.work_days), custom_workload: schedule?.custom_workload ?? {} }));
+                {scheduleHistory.map(version => <li key={version.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                  <div><p className="font-medium text-[#414d59]">{version.effective_from === legacyScheduleDate ? 'Jornada anterior à implantação do histórico' : `A partir de ${version.effective_from.split('-').reverse().join('/')}`}</p><p className="mt-1 text-[#6e6a6a]">{version.schedule ? `${version.schedule.entry_time} às ${version.schedule.exit_time} · ${version.schedule.lunch_duration} min de intervalo` : 'Sem jornada definida'}</p></div>
+                  {version.effective_from !== legacyScheduleDate && <button type="button" className="btn-ghost text-xs" aria-pressed={editingScheduleVersion?.id === version.id} onClick={() => {
+                    setScheduleDateOverride(undefined);
+                    setCreatingScheduleVersion(false);
+                    setEditingScheduleVersion(version);
+                    setUserForm(state => ({ ...state, ...scheduleFormValues(version.schedule) }));
                   }}>Editar vigência</button>}
                 </li>)}
               </ol>

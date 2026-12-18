@@ -59,6 +59,10 @@ const createUserSchema = z.object({
   requires_time_tracking: z.boolean().optional(),
 });
 
+const updateUserSchema = createUserSchema.partial().extend({
+  schedule_version_id: z.number().int().positive().optional(),
+});
+
 const timeToMinutes = (value: string) => {
   const [hours, minutes] = value.split(':').map(Number);
   return (hours * 60) + minutes;
@@ -146,7 +150,8 @@ const upsertUserSchedule = async ({
   user,
   schedulePayload,
   scheduleId,
-  effectiveFrom = bankHoursToday(),
+  effectiveFrom,
+  versionId,
   actorId,
   transaction,
   initial = false,
@@ -155,14 +160,27 @@ const upsertUserSchedule = async ({
   schedulePayload: z.infer<typeof workScheduleSchema> | null | undefined;
   scheduleId?: number | null;
   effectiveFrom?: string;
+  versionId?: number;
   actorId?: number;
   transaction: Transaction;
   initial?: boolean;
 }) => {
-  if (schedulePayload === undefined && scheduleId === undefined && !initial) return null;
+  if (!initial && schedulePayload === undefined && scheduleId === undefined && !effectiveFrom && versionId === undefined) return null;
   await loadScheduleVersions([user], transaction);
   const versions = user.schedule_versions ?? [];
-  const baseline = resolveScheduleForDate(user.schedule, versions, effectiveFrom);
+  const legacyDate = '1000-01-01';
+  const versionIndex = versionId === undefined ? -1 : versions.findIndex(version => version.id === versionId);
+  const editedVersion = versions[versionIndex];
+  if (versionId !== undefined && (!editedVersion || editedVersion.effective_from === legacyDate)) {
+    throw Object.assign(new Error('A jornada selecionada não está disponível para edição.'), { statusCode: 409 });
+  }
+  const effectiveDate = effectiveFrom ?? editedVersion?.effective_from ?? bankHoursToday();
+  const date = initial ? legacyDate : effectiveDate;
+  const sameDate = versions.find(version => version.effective_from === date);
+  const fallback = !initial && !versions.length && user.schedule_id
+    ? await WorkSchedule.findByPk(user.schedule_id, { transaction }) : user.schedule;
+  const baseline = resolveScheduleForDate(fallback, versions, date);
+  const originalSchedule = editedVersion ? editedVersion.schedule : baseline;
   const scheduleValues = schedulePayload ? {
     name: `Jornada - ${user.name}`,
     type: 'custom' as const,
@@ -173,28 +191,44 @@ const upsertUserSchedule = async ({
     work_days: schedulePayload.work_days,
     custom_workload: (schedulePayload.custom_workload ?? null) as Record<number, number> | null,
   } : null;
-  const requestedScheduleId = scheduleId !== undefined ? scheduleId : user.schedule_id;
-  const selected = schedulePayload === undefined && requestedScheduleId
-    ? await WorkSchedule.findByPk(requestedScheduleId, { transaction }) : null;
-  if (schedulePayload === undefined && scheduleId && !selected) throw new TenantReferenceError('schedule_id');
+  const selectedById = schedulePayload === undefined && scheduleId
+    ? await WorkSchedule.findByPk(scheduleId, { transaction }) : null;
+  if (schedulePayload === undefined && scheduleId && !selectedById) throw new TenantReferenceError('schedule_id');
+  const selected = schedulePayload === undefined && scheduleId === undefined ? originalSchedule : selectedById;
   const normalized = (value: ReturnType<typeof buildWorkScheduleSummary>) => value ? JSON.stringify({
     entry: value.entry_time, exit: value.exit_time, lunch: value.lunch_duration, flexible: value.flexible_lunch,
     days: [...value.work_days].sort(), workload: Object.entries(value.custom_workload ?? {}).sort(([a], [b]) => a.localeCompare(b)),
   }) : 'null';
   const nextSummary = buildWorkScheduleSummary(scheduleValues ? WorkSchedule.build(scheduleValues) : selected);
-  if (!initial && normalized(buildWorkScheduleSummary(baseline)) === normalized(nextSummary)) return null;
-  await assertPeriodOpen(effectiveFrom, 'alterar a jornada do colaborador', transaction);
+  const sameSchedule = normalized(buildWorkScheduleSummary(originalSchedule)) === normalized(nextSummary);
+  const moving = editedVersion && editedVersion.effective_from !== date;
+  const datingLegacySchedule = effectiveFrom && !editedVersion && !versions.some(version =>
+    version.effective_from !== legacyDate && version.effective_from <= date);
+  if (!initial && sameSchedule && !moving && !datingLegacySchedule) return null;
+
+  const action = 'alterar a jornada do colaborador';
+  if (moving) {
+    const previousVersion = versions[versionIndex - 1];
+    const nextVersion = versions[versionIndex + 1];
+    if ((previousVersion && date <= previousVersion.effective_from) || (nextVersion && date >= nextVersion.effective_from)) {
+      throw Object.assign(new Error('Escolha uma data entre as vigências das jornadas vizinhas no histórico.'), { statusCode: 409 });
+    }
+    await assertPeriodOpen(editedVersion.effective_from, action, transaction);
+  }
+  await assertPeriodOpen(effectiveDate, action, transaction);
 
   if (!versions.length && !initial) {
-    await UserScheduleVersion.create({ user_id: user.id, schedule_id: user.schedule_id, effective_from: '1000-01-01', created_by: actorId ?? null }, { transaction });
+    await UserScheduleVersion.create({ user_id: user.id, schedule_id: user.schedule_id, effective_from: legacyDate, created_by: actorId ?? null }, { transaction });
   }
-  // Each change gets a separate schedule definition; historical schedules are immutable.
-  const nextSchedule = scheduleValues ? await WorkSchedule.create(scheduleValues, { transaction }) : selected;
-  const date = initial ? '1000-01-01' : effectiveFrom;
-  const sameDate = versions.find(version => version.effective_from === date);
-  const previous = { schedule_id: sameDate?.schedule_id ?? baseline?.id ?? null, effective_from: date };
+  const nextSchedule = sameSchedule && !initial ? originalSchedule
+    : scheduleValues ? await WorkSchedule.create(scheduleValues, { transaction }) : selected;
+  const existingVersion = editedVersion ?? sameDate;
+  const previous = {
+    schedule_id: existingVersion ? existingVersion.schedule_id : baseline?.id ?? null,
+    effective_from: existingVersion?.effective_from ?? date,
+  };
   const values = { user_id: user.id, schedule_id: nextSchedule?.id ?? null, effective_from: date, created_by: actorId ?? null };
-  const version = sameDate ? await sameDate.update(values, { transaction }) : await UserScheduleVersion.create(values, { transaction });
+  const version = existingVersion ? await existingVersion.update(values, { transaction }) : await UserScheduleVersion.create(values, { transaction });
   const latest = await UserScheduleVersion.findOne({ where: { user_id: user.id }, order: [['effective_from', 'DESC']], transaction });
   user.schedule_id = latest?.schedule_id ?? null;
   return { previous, version: version.toJSON() };
@@ -488,7 +522,7 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
     }
 
     // Permitir atualização de dados básicos
-    const parsed = createUserSchema.partial().safeParse(req.body);
+    const parsed = updateUserSchema.safeParse(req.body);
     if (parsed.success === false) {
       const validationDetails = parsed.error.format();
       console.error('Validation Error Details:', validationDetails);
@@ -589,6 +623,7 @@ export const updateUser = async (req: AuthRequest, res: Response) => {
         schedulePayload: p.work_schedule,
         scheduleId: p.schedule_id,
         effectiveFrom: p.schedule_effective_from,
+        versionId: p.schedule_version_id,
         actorId: req.user!.id,
         transaction,
       });

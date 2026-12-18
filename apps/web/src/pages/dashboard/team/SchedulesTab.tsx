@@ -180,10 +180,12 @@ export default function SchedulesTab() {
 
     <p className="flex items-start gap-2 text-xs leading-6 text-[#626e7a]"><CalendarDays size={15} className="mt-1 shrink-0" />As jornadas continuam vinculadas ao cadastro de cada colaborador. Os grupos facilitam a consulta e não são modelos de escala nem uma apuração de horas trabalhadas.</p>
 
-    {editingUser && <EmployeeFormModal key={editingUser.id} user={{ ...editingUser, schedule: editingUser.schedule ?? undefined, hire_date: editingUser.hire_date ?? undefined }} onClose={() => setEditingUser(null)} onSuccess={() => {
+    {editingUser && <EmployeeFormModal key={editingUser.id} user={{ ...editingUser, schedule: editingUser.schedule ?? undefined, hire_date: editingUser.hire_date ?? undefined }} onClose={() => setEditingUser(null)} onSuccess={async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['users', 'team'] }),
+        queryClient.invalidateQueries({ queryKey: ['departments'] }),
+      ]);
       setEditingUser(null);
-      void queryClient.invalidateQueries({ queryKey: ['users', 'team'] });
-      void queryClient.invalidateQueries({ queryKey: ['departments'] });
     }} />}
   </div>;
 }

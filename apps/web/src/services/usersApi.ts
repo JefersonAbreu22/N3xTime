@@ -151,7 +151,7 @@ export const usersApi = {
     const res = await http.post<{ success: boolean; data: TeamUser }>('/users', payload);
     return { ...res.data, data: normalizeTeamUser(res.data.data) };
   },
-  updateEmployee: async (id: number, payload: Partial<CreateEmployeePayload>) => {
+  updateEmployee: async (id: number, payload: Partial<CreateEmployeePayload> & { schedule_version_id?: number }) => {
     const res = await http.put<{ success: boolean; message: string }>(`/users/${id}`, payload);
     return res.data;
   },
